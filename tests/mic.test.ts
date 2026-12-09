@@ -111,7 +111,7 @@ describe('MicTranscriber with real ffmpeg', () => {
     mic.on('state', (s: string, d?: string) => states.push([s, d]));
     mic.start();
     await waitFor(() => states.some(([s]) => s === 'error'), 10_000);
-    expect(states.find(([s]) => s === 'error')![1]).toMatch(/microphone name/);
+    expect(states.find(([s]) => s === 'error')![1]).toMatch(/Check the microphone/);
     expect(existsSync(dir)).toBe(true);
   });
 

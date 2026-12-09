@@ -87,7 +87,7 @@ export class MicTranscriber extends EventEmitter {
 
   start() {
     if (this.proc) return;
-    if (!this.opts.micDevice && !this.opts.inputArgs) { this.emit('state', 'off', 'No microphone chosen in Settings.'); return; }
+    if (!this.opts.micDevice && !this.opts.inputArgs) { this.emit('state', 'off', 'No microphone chosen on the Setup page.'); return; }
     mkdirSync(this.opts.tempDir, { recursive: true });
     for (const f of safeList(this.opts.tempDir)) if (/^mic_\d+\.(wav|json)$/.test(f)) rmSync(join(this.opts.tempDir, f), { force: true });
     this.stopping = false;
@@ -109,7 +109,7 @@ export class MicTranscriber extends EventEmitter {
       if (this.lastOpened >= 0) this.enqueue(this.lastOpened); // final partial chunk
       if (!this.stopping) {
         log.warn(`Mic recorder exited (${code}): ${tail.trim().split(/\r?\n/).slice(-3).join(' | ')}`);
-        this.emit('state', 'error', 'The mic recorder stopped. Check the microphone name in Settings.');
+        this.emit('state', 'error', 'The mic recorder stopped. Check the microphone on the Setup page.');
       } else this.emit('state', 'off');
     });
   }

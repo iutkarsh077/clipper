@@ -286,7 +286,7 @@ export class SessionManager extends EventEmitter {
       mic: this.status.mic ?? 'off',
       micDetail: this.status.micDetail,
       judge: !judgeOn ? 'off' : this.judgePaused ? 'paused' : 'ready',
-      judgeDetail: !extra.hasApiKey ? 'Add a Claude API key in Settings to auto-clip.' : this.judgePaused?.reason,
+      judgeDetail: !extra.hasApiKey ? 'Add a Claude API key on the Setup page to auto-clip.' : this.judgePaused?.reason,
       sessionCostUsd: Math.round(this.sessionCost * 10000) / 10000,
       queuedCandidates: this.d.trigger.queue.size + this.judgeQueue,
       hasApiKey: extra.hasApiKey,

@@ -72,7 +72,7 @@ export class GoogleTokenSource {
       body: new URLSearchParams({ client_id: this.client.clientId, client_secret: this.client.clientSecret, refresh_token: this.refreshToken, grant_type: 'refresh_token' }),
     });
     const j = (await r.json()) as { access_token?: string; expires_in?: number; error?: string };
-    if (!r.ok || !j.access_token) throw new Error(j.error === 'invalid_grant' ? 'YouTube sign-in expired. Connect YouTube again in Settings.' : `Token refresh failed: ${j.error ?? r.status}`);
+    if (!r.ok || !j.access_token) throw new Error(j.error === 'invalid_grant' ? 'YouTube sign-in expired. Connect YouTube again on the Setup page.' : `Token refresh failed: ${j.error ?? r.status}`);
     this.access = { token: j.access_token, expiresAt: Date.now() + (j.expires_in ?? 3600) * 1000 };
     return this.access.token;
   }

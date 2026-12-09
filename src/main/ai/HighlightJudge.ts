@@ -196,7 +196,7 @@ export class HighlightJudge {
 }
 
 export function classify(e: unknown): JudgeError {
-  if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) return new JudgeError('auth', 'Claude API key was rejected. Update it in Settings.');
+  if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) return new JudgeError('auth', 'Claude API key was rejected. Update it on the Setup page.');
   if (e instanceof Anthropic.RateLimitError) return new JudgeError('rate', 'Claude API rate limit reached; auto-clipping paused for a minute.');
   if (e instanceof Anthropic.PaymentRequiredError || (e instanceof Anthropic.BadRequestError && /credit|billing|balance/i.test(e.message))) return new JudgeError('credit', 'Your Claude API credit balance is too low. Add credit in the Claude Console.');
   if (e instanceof Anthropic.APIConnectionError) return new JudgeError('temporary', 'Could not reach the Claude API; trying again in 30 s.');

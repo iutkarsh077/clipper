@@ -57,7 +57,7 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
           </button>
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>
-          Hotkey <span className="kbd">{settings.hotkey}</span> clips the last {settings.manualClipSeconds} s from anywhere. <span className="kbd">Ctrl+Shift+M</span> marks a moment for tuning.
+          Hotkey <span className="kbd">{settings.hotkey.replace("CommandOrControl", "Ctrl")}</span> clips the last {settings.manualClipSeconds} s from anywhere. <span className="kbd">Ctrl+Shift+M</span> marks a moment for tuning.
           {status.obs !== 'connected' && <> <a href="#" onClick={onOpenSetup}>Connect OBS in Setup.</a></>}
         </p>
         {status.judgeDetail && status.judge !== 'ready' && <p style={{ color: 'var(--warn)', marginBottom: 0 }}>{status.judgeDetail}</p>}

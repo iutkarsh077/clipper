@@ -6,6 +6,9 @@ directories:
 files:
   - out/**
   - package.json
+# better-sqlite3 ships prebuilt N-API binaries for every platform, which work in
+# Electron as they are; rebuilding would need Visual Studio Build Tools.
+npmRebuild: false
 asarUnpack:
   - "**/*.node"
 win:
