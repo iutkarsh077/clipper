@@ -88,7 +88,10 @@ export class Db {
     return this.sql.prepare("SELECT * FROM clips WHERE status != 'deleted' ORDER BY start_ts DESC LIMIT 500").all() as ClipRow[];
   }
   updateClip(id: string, patch: Partial<Pick<ClipRow, 'title' | 'status' | 'feedback' | 'path' | 'thumb_path' | 'start_ts' | 'end_ts'>>): ClipRow | undefined {
-    const keys = Object.keys(patch) as (keyof typeof patch)[];
+    // Only known columns: the patch can come from the renderer over IPC.
+    const allowed = ['title', 'status', 'feedback', 'path', 'thumb_path', 'start_ts', 'end_ts'] as const;
+    const keys = (Object.keys(patch) as (keyof typeof patch)[]).filter((k) => (allowed as readonly string[]).includes(k));
+    patch = Object.fromEntries(keys.map((k) => [k, patch[k]]));
     if (keys.length) {
       const set = keys.map((k) => `${k} = @${k}`).join(', ');
       this.sql.prepare(`UPDATE clips SET ${set} WHERE id = @id`).run({ ...patch, id });
