@@ -24,12 +24,12 @@ Built from the "Auto-clipper technical design (OBS, YouTube Live, Windows)" doc.
 
 ## Two ways to use it
 
-- **OBS mode** (default): Clipper runs next to OBS on the streaming PC. Sessions start when you go live in OBS, and clips come from OBS's Replay Buffer. Needs the OBS settings below.
-- **Link mode**: paste a YouTube channel link (like `https://www.youtube.com/@yourchannel`) or a live video link on the Setup page and choose "A YouTube link". Clipper checks the link every minute; when it's live, Clipper records the stream and reads its live chat on this PC, runs the same trigger and Claude judge, and cuts MP4 clips into your clips folder. No OBS, no Google sign-in. It works on any PC, not just the one streaming.
+- **Link mode** (default): paste a YouTube channel link (like `https://www.youtube.com/@yourchannel`) or a live video link on the Setup page. Clipper checks the link every minute; when it's live, Clipper records the stream and reads its live chat on this PC, runs the same trigger and Claude judge, and cuts MP4 clips into your clips folder. No OBS, no Google sign-in. It works on any PC, not just the one streaming.
+- **OBS mode** (hidden): Clipper runs next to OBS and cuts clips from OBS's Replay Buffer. The Setup page no longer shows it. To use it, set `"sourceMode": "obs"` in `%APPDATA%\Clipper\settings.json`; its settings are described below.
 
 ### Link mode setup
 
-1. Download **yt-dlp.exe** (free, open source) from the releases page of github.com/yt-dlp/yt-dlp and put it somewhere, e.g. `C:\tools\yt-dlp.exe`. Set its path on the Setup page (or leave `yt-dlp` if it's on your PATH). YouTube changes often, so update it now and then with `yt-dlp -U`.
+1. Download **yt-dlp.exe** (free, open source) from the releases page of github.com/yt-dlp/yt-dlp and put it somewhere, e.g. `C:\tools\yt-dlp.exe`. Clipper finds it on PATH or in `C:\tools` by itself; otherwise set its path under Setup > Advanced. YouTube changes often, so update it now and then with `yt-dlp -U`.
 2. ffmpeg is needed as in OBS mode. whisper.cpp is optional: with it, Claude also knows what's being said on stream.
 3. Paste the channel link, press **Check**, then **Save settings**.
 
@@ -64,7 +64,7 @@ npm install
 npm run dev
 ```
 
-Then open the Setup page: OBS password, API key, YouTube, mic device, ffmpeg/whisper paths. Start streaming in OBS and Clipper starts a session by itself. The hotkey (default Ctrl+Shift+C) saves the last 60 s; Ctrl+Shift+M marks a moment for later tuning.
+Then open the Setup page: YouTube channel link, Claude API key, MongoDB connection string. Tool paths are found by themselves (Advanced has them if not). When the channel goes live, Clipper starts a session by itself. The hotkey (default Ctrl+Shift+C) saves the last 60 s; Ctrl+Shift+M marks a moment for later tuning.
 
 Clips go to `Videos\Clipper\<session>\` as MP4 + JPG thumbnail. The Clips page lets you watch, rename, trim, keep, rate and delete them.
 
@@ -125,4 +125,4 @@ Not tested yet, because they need your PC or your accounts:
 
 ## Your keys
 
-The OBS password, Claude API key and Google sign-in are stored encrypted with Windows' secure storage (Electron safeStorage) in your app data folder. They are never written to settings.json or to this repo.
+The Claude API key and MongoDB connection string (and, in OBS mode, the OBS password and Google sign-in) are stored encrypted with Windows' secure storage (Electron safeStorage) in your app data folder. They are never written to settings.json or to this repo.

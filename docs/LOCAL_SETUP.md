@@ -6,7 +6,7 @@ This guide takes a Windows PC from nothing to Clipper running, debugging and tes
 
 Clipper reads none of its keys from environment variables or a `.env` file. Every key and setting goes in the app's **Setup page**:
 
-- **Keys** (Claude API key, OBS password, Google client secret) are saved encrypted with Windows' own protection (DPAPI) in `%APPDATA%\Clipper\secrets.json`.
+- **Keys** (Claude API key and the MongoDB connection string) are saved encrypted with Windows' own protection (DPAPI) in `%APPDATA%\Clipper\secrets.json`.
 - **Other settings** go in `%APPDATA%\Clipper\settings.json`.
 
 Both files are outside the repo, so nothing you type can end up in a commit. (`.env*`, `secrets.json` and `settings.json` are in `.gitignore` anyway, just in case.)
@@ -16,11 +16,9 @@ Both files are outside the repo, so nothing you type can end up in a commit. (`.
 | What | Needed for | Where to get it | Where it goes |
 |---|---|---|---|
 | **Claude API key** | Auto-clipping (Claude judges each moment). Without it, only the hotkey clips. | console.anthropic.com > API Keys > Create key. Add a little credit under Billing; the default model, Claude Haiku 5.5, costs roughly a few cents per hour of stream. | Setup > 2. Claude API key |
-| **YouTube channel or live link** | Link mode | Your channel's address, e.g. `https://www.youtube.com/@yourchannel` | Setup > Where the stream comes from |
-| **MongoDB connection string** | Saving the clip list and reviews | Leave the default `mongodb://127.0.0.1:27017/clipper` for a local MongoDB. For MongoDB Atlas, use the string Atlas shows under Connect. | Setup > 6. Database |
-| **OBS WebSocket password** | OBS mode only | OBS > Tools > WebSocket Server Settings > Show Connect Info | Setup > 1. OBS |
-| **Google OAuth client ID + secret** | Reading chat in OBS mode only (optional). Link mode reads chat without it. | Google Cloud Console; steps are in the README under "Google Cloud" | Setup > 3. YouTube chat |
-| Paths to `ffmpeg.exe`, `ffprobe.exe`, `yt-dlp.exe`, `whisper-cli.exe` and the whisper model | Cutting clips, link mode, speech | The installs below. Leave the plain names (`ffmpeg`, `yt-dlp`) if they're on your PATH. | Setup > 4 and "Where the stream comes from" |
+| **YouTube channel or live link** | Link mode | Your channel's address, e.g. `https://www.youtube.com/@yourchannel` | Setup > 1. YouTube channel |
+| **MongoDB connection string** | Saving the clip list and reviews | For MongoDB Atlas: Connect > Drivers shows the `mongodb+srv://...` string. For a local MongoDB, the default `mongodb://127.0.0.1:27017/clipper` works. | Setup > 3. Database (Connect and save) |
+| Paths to `ffmpeg.exe`, `ffprobe.exe`, `yt-dlp.exe`, `whisper-cli.exe` and the whisper model | Cutting clips, link mode, speech | The installs below. Clipper finds them by itself on PATH and in `C:\tools` (for example `C:\tools\whisper\whisper-cli.exe` and `C:\tools\whisper\ggml-base.en.bin`). | Setup > Advanced, only if Clipper can't find them |
 
 Keys only for publishing releases (not for running locally): `GH_TOKEN`, plus `CSC_LINK` and `CSC_KEY_PASSWORD` if you sign the installer. These go in the GitHub repo under Settings > Secrets and variables > Actions, never in a file.
 
@@ -35,7 +33,6 @@ All of these are free.
 5. **yt-dlp** (for link mode): download `yt-dlp.exe` from the releases page of github.com/yt-dlp/yt-dlp into `C:\tools` and add `C:\tools` to PATH. Check: `yt-dlp --version`. Update it now and then with `yt-dlp -U`.
 6. **MongoDB Community Server** from mongodb.com/try/download/community (MSI). Keep "Install MongoD as a Service" ticked so it starts with Windows. MongoDB Compass comes with it if you want to look at the data.
 7. **whisper.cpp** (optional, for speech): from the releases page of github.com/ggml-org/whisper.cpp, download the Windows zip that contains `whisper-cli.exe`. Get the model file `ggml-base.en.bin` from the whisper.cpp models page on Hugging Face. Put both in `C:\tools\whisper`.
-8. **OBS Studio 30+** only if you'll use OBS mode. Its settings are in the README.
 
 Open a new terminal after changing PATH so it picks up the change.
 
@@ -67,11 +64,13 @@ The Clipper window opens. Changes to the window's code reload by themselves; cha
 
 Then fill in the Setup page:
 
-1. **Where the stream comes from:** pick "A YouTube link", paste your channel link and press Check. Or pick OBS.
+1. **YouTube channel:** paste your channel link and press Check.
 2. **Claude API key:** paste it and press Check and save. Clipper checks the key with a free request (it lists models) before saving it.
-3. **Section 4:** set the ffmpeg, ffprobe and whisper paths if they're not on PATH.
-4. **Section 6:** press Test to check MongoDB.
+3. **Database:** paste your MongoDB Atlas connection string and press Connect and save. Clipper connects first, then saves the string encrypted and starts using it.
+4. **Clips:** the clips folder and the hotkey, if you want to change them.
 5. Press **Save settings**.
+
+Tool paths are filled in by themselves when Clipper starts. If the page warns that a tool wasn't found, open **Advanced** and set its full path there. Advanced also has the clip length and the trigger and score thresholds.
 
 In link mode, Clipper checks the link every minute. Once the channel is live, the Dashboard shows "Recording" and clips appear on the Clips page. The hotkey Ctrl+Shift+C clips the last 60 seconds at any time.
 

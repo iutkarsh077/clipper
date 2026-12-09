@@ -27,9 +27,10 @@ export function defaultSettings(home: string, tempDir: string): AppSettings {
     googleClientId: '',
     recordSignals: true,
     mongoUrl: 'mongodb://127.0.0.1:27017/clipper',
-    sourceMode: 'obs',
+    sourceMode: 'link',
     youtubeLink: '',
     ytDlpPath: 'yt-dlp',
+    setupVersion: 2,
   };
 }
 
@@ -39,6 +40,8 @@ export class SettingsStore {
   constructor(private file: string, defaults: AppSettings) {
     let saved: Partial<AppSettings> = {};
     try { saved = JSON.parse(readFileSync(file, 'utf8')); } catch { /* first run */ }
+    // Settings saved before the link-only Setup page may say OBS, which the page can no longer change.
+    if (saved && !saved.setupVersion) { delete saved.sourceMode; saved.setupVersion = defaults.setupVersion; }
     this.value = { ...defaults, ...saved };
   }
   get(): AppSettings { return this.value; }

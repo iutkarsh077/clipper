@@ -55,8 +55,8 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
                 <Pill state={status.replayBuffer ? 'ok' : 'warn'} label={status.replayBuffer ? 'Replay Buffer on' : 'Replay Buffer off'} />
               </>
             )}
-            <Pill state={yt} label={`YouTube: ${status.youtube.replace(/-/g, ' ')}`} detail={status.youtubeDetail} />
-            <Pill state={mic} label={`Mic: ${status.mic}`} detail={status.micDetail} />
+            <Pill state={yt} label={`${status.source === 'link' ? 'Chat' : 'YouTube'}: ${status.youtube.replace(/-/g, ' ')}`} detail={status.youtubeDetail} />
+            {status.source === 'obs' && <Pill state={mic} label={`Mic: ${status.mic}`} detail={status.micDetail} />}
             <Pill state={judge} label={`Auto-clip: ${status.judge}`} detail={status.judgeDetail} />
           </div>
           <button className="primary" onClick={clipNow} disabled={clipping || (status.source === 'link' ? status.link?.state !== 'recording' : status.obs !== 'connected')}>

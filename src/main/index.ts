@@ -22,6 +22,7 @@ import { ClipCutter, trimClip } from './clips/ClipCutter';
 import { SessionManager } from './session/SessionManager';
 import { LinkSource, type LinkSourceOptions } from './link/LinkSource';
 import { checkLive } from './link/resolve';
+import { defaultDetectEnv, detectTools, toolReport } from './settings/detectTools';
 import { connectMongo, memoryStore, redactMongoUrl, type Store } from './db/Store';
 import { SettingsStore, defaultSettings } from './settings/Settings';
 import { Secrets } from './settings/Secrets';
@@ -38,16 +39,22 @@ app.whenReady().then(async () => {
   const settings = new SettingsStore(join(userData, 'settings.json'), defaultSettings(homedir(), tmpdir()));
   const secrets = new Secrets(join(userData, 'secrets.json'), safeStorage);
   const clock = systemClock;
+  // Fill in tool paths that aren't set yet from the usual places (C:\tools\…).
+  const toolEnv = () => defaultDetectEnv([join(app.getPath('exe'), '..')]);
+  const found = detectTools(settings.get(), toolEnv());
+  if (Object.keys(found).length) { settings.update(found); log.info(`Found tools: ${Object.values(found).join(', ')}`); }
   const s0 = settings.get();
+  // A connection string with a password (MongoDB Atlas) is kept encrypted with the other keys.
+  const mongoUrl = () => secrets.get('mongoUrl') ?? settings.get().mongoUrl;
   // Clip files live in the clips folder on this PC; MongoDB keeps the list,
   // titles and review state. If MongoDB isn't running, keep going in memory.
   let db: Store;
   let dbProblem: string | undefined;
   try {
-    db = await connectMongo(s0.mongoUrl);
-    log.info(`Connected to MongoDB at ${redactMongoUrl(s0.mongoUrl)}`);
+    db = await connectMongo(mongoUrl());
+    log.info(`Connected to MongoDB at ${redactMongoUrl(mongoUrl())}`);
   } catch (e) {
-    dbProblem = `Could not reach MongoDB at ${redactMongoUrl(s0.mongoUrl)} (${(e as Error).message}). Clips are still saved to your clips folder, but this list resets when Clipper closes. Start MongoDB, then restart Clipper.`;
+    dbProblem = `Could not reach MongoDB at ${redactMongoUrl(mongoUrl())} (${(e as Error).message}). Clips are still saved to your clips folder, but this list resets when Clipper closes. Check the connection string on the Setup page.`;
     log.error(dbProblem);
     db = memoryStore();
   }
@@ -204,6 +211,24 @@ app.whenReady().then(async () => {
     const r = await checkLive(settings.get().ytDlpPath, String(input));
     return r.live ? { live: true, title: r.title } : { live: false, reason: r.reason };
   });
+  ipcMain.handle('db:info', () => ({ saved: secrets.has('mongoUrl'), shown: redactMongoUrl(mongoUrl()) }));
+  ipcMain.handle('db:save', async (_e, url: string) => {
+    const u = String(url).trim();
+    if (!/^mongodb(\+srv)?:\/\//.test(u)) return { ok: false, error: 'A connection string starts with mongodb:// or mongodb+srv://' };
+    let next: Store;
+    try { next = await connectMongo(u, 6000); } catch (e) { return { ok: false, error: (e as Error).message }; }
+    secrets.set('mongoUrl', u);
+    if (sessions.sessionId) { await next.close(); return { ok: true, error: 'Saved. It will be used from the next stream (or restart Clipper).' }; }
+    const old = db;
+    db = next;
+    sessions.setStore(next);
+    dbProblem = undefined;
+    void old.close().catch(() => undefined);
+    log.info(`Switched to MongoDB at ${redactMongoUrl(u)}`);
+    send('status', snapshot());
+    return { ok: true };
+  });
+  ipcMain.handle('tools:check', () => toolReport(settings.get(), toolEnv()));
   ipcMain.handle('db:test', async (_e, url: string) => {
     try {
       const t = await connectMongo(String(url), 4000);
@@ -222,7 +247,8 @@ app.whenReady().then(async () => {
   else void win.loadFile(join(__dirname, '../renderer/index.html'));
 
   applySettings(settings.get());
-  void obs.connect().catch((e) => log.warn(`OBS not reachable yet: ${(e as Error).message}`));
+  // OBS mode is hidden from the Setup page; only connect when settings.json asks for it.
+  if (settings.get().sourceMode === 'obs') void obs.connect().catch((e) => log.warn(`OBS not reachable yet: ${(e as Error).message}`));
   obs.on('state', () => send('status', snapshot()));
 
   if (app.isPackaged) autoUpdater.checkForUpdatesAndNotify().catch((e) => log.warn(`Update check failed: ${e}`));

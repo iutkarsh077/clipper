@@ -40,6 +40,7 @@ export interface AppSettings {
   sourceMode: 'obs' | 'link';     // follow OBS, or record a YouTube link on this PC
   youtubeLink: string;            // link mode: channel (https://www.youtube.com/@name) or live video link
   ytDlpPath: string;              // "yt-dlp" if on PATH
+  setupVersion: number;           // 2 = link-mode Setup page (OBS hidden)
 }
 
 export type ObsConnState = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -154,6 +155,10 @@ export interface ClipperApi {
   models(): Promise<ModelInfo[]>;
   testDatabase(url: string): Promise<{ ok: boolean; error?: string }>;
   checkLink(link: string): Promise<{ live: boolean; title?: string; reason?: string }>;
+  /** Tests a MongoDB connection string, then saves it encrypted and switches to it. */
+  saveDatabase(url: string): Promise<{ ok: boolean; error?: string }>;
+  databaseInfo(): Promise<{ saved: boolean; shown: string }>;
+  checkTools(): Promise<{ ffmpegPath: boolean; ffprobePath: boolean; ytDlpPath: boolean; whisperPath: boolean; whisperModelPath: boolean }>;
   on(channel: 'status', cb: (s: StatusSnapshot) => void): () => void;
   on(channel: 'signal', cb: (t: SignalTick) => void): () => void;
   on(channel: 'clip:created', cb: (e: ClipCreatedEvent) => void): () => void;

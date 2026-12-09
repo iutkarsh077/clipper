@@ -342,6 +342,9 @@ export class SessionManager extends EventEmitter {
     this.pushStatus();
   }
 
+  /** Switch to another database (e.g. after a new MongoDB connection string is saved). */
+  setStore(store: Store) { this.d.db = store; }
+
   resumeJudge() { this.judgePaused = null; this.pushStatus(); }
 
   // --- signal recording (for the replay harness) ------------------------------

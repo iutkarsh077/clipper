@@ -25,9 +25,9 @@ export function App() {
     return () => { off1(); off2(); };
   }, []);
 
-  // First run: send people to setup until OBS has connected once.
+  // First run: send people to Setup until a Claude key is saved.
   useEffect(() => {
-    if (status && status.obs !== 'connected' && !status.hasApiKey && page === 'dashboard') setPage('setup');
+    if (status && !status.hasApiKey && page === 'dashboard') setPage('setup');
     // only on first status
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status === null]);
