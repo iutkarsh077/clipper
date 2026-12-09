@@ -9,7 +9,7 @@ import { LevelMeter } from '../../src/main/obs/LevelMeter';
 import { MicTranscriber } from '../../src/main/capture/MicTranscriber';
 import { ClipCutter } from '../../src/main/clips/ClipCutter';
 import { SessionManager } from '../../src/main/session/SessionManager';
-import { Db } from '../../src/main/db/Db';
+import { memoryStore } from '../../src/main/db/Store';
 import { defaultSettings } from '../../src/main/settings/Settings';
 import type { HighlightJudge } from '../../src/main/ai/HighlightJudge';
 import { connectedPair } from './harness';
@@ -28,7 +28,7 @@ export async function makeApp(opts: { judge?: HighlightJudge | null | ((store: S
   };
   const clock = new FakeClock(Date.UTC(2026, 11, 7, 12, 50, 0));
   const settings: AppSettings = { ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), micDevice: '', recordSignals: true, ...opts.settings };
-  const db = new Db(':memory:');
+  const db = memoryStore();
   const store = new SignalStore(clock);
   const trigger = new TriggerEngine(store, clock, { threshold: 0.6, sweeps: true });
   const frames = new FrameSampler(pair.obs, store, clock);

@@ -21,6 +21,7 @@ const api: ClipperApi = {
   trimClip: (id, a, b) => ipcRenderer.invoke('clip:trim', id, a, b),
   revealClip: (id) => ipcRenderer.invoke('clip:reveal', id),
   models: () => ipcRenderer.invoke('models'),
+  testDatabase: (url) => ipcRenderer.invoke('db:test', url),
   on: ((channel: string, cb: (payload: unknown) => void) => {
     const fn = (_e: unknown, payload: unknown) => cb(payload);
     ipcRenderer.on(channel, fn);

@@ -9,9 +9,9 @@ export async function connectedPair(password?: string) {
   return { server, obs, async close() { await obs.disconnect(); await server.stop(); } };
 }
 
-export const waitFor = async (cond: () => boolean, ms = 5000) => {
+export const waitFor = async (cond: () => boolean | Promise<boolean>, ms = 5000) => {
   const t0 = Date.now();
-  while (!cond()) {
+  while (!(await cond())) {
     if (Date.now() - t0 > ms) throw new Error('waitFor timed out');
     await new Promise((r) => setTimeout(r, 10));
   }

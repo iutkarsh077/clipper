@@ -26,6 +26,7 @@ export function defaultSettings(home: string, tempDir: string): AppSettings {
     autoClip: true,
     googleClientId: '',
     recordSignals: true,
+    mongoUrl: 'mongodb://127.0.0.1:27017/clipper',
   };
 }
 

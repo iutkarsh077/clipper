@@ -12,6 +12,13 @@ Built from the "Auto-clipper technical design (OBS, YouTube Live, Windows)" doc.
 4. **whisper.cpp** Windows release (`whisper-cli.exe`) and the model file **ggml-base.en.bin** (from the whisper.cpp Hugging Face repo). Optional: without it, speech isn't used.
 5. **A Claude API key** from your own Claude Console account (console.anthropic.com > API Keys). Optional: without it, only the hotkey clips. The default model is Claude Haiku 5.5, which costs roughly a few cents per hour of stream.
 6. **A Google Cloud OAuth client** for reading YouTube chat. Optional: without it, chat isn't used.
+7. **MongoDB Community Server** (free, mongodb.com/try/download/community). Install it with "Install MongoDB as a Service" ticked, so it starts with Windows. Clipper connects to `mongodb://127.0.0.1:27017/clipper` by default; change it on the Setup page (section 6) if yours is elsewhere, then restart Clipper.
+
+### Where things are stored
+
+- **Clip videos and thumbnails** are files in your clips folder (default `Videos\Clipper`), one folder per stream. They never leave your PC.
+- **The clip list, titles, your keep/delete reviews and Claude's decisions** are in MongoDB, in the `clipper` database (collections `sessions`, `candidates`, `clips`).
+- If MongoDB isn't running when Clipper starts, Clipper still cuts clips into the folder, shows a warning, and keeps the list in memory until you close it.
 
 ## OBS settings (once)
 
@@ -75,7 +82,7 @@ On your Windows PC:
 npm run dist:win
 ```
 
-Makes an NSIS installer in `dist/`. To sign it, set `CSC_LINK` (path to your .pfx) and `CSC_KEY_PASSWORD` before building; unsigned installers make Windows SmartScreen warn on first run. (It can't be built on Linux or Mac, because better-sqlite3 has to be built for Windows.)
+Makes an NSIS installer in `dist/`. To sign it, set `CSC_LINK` (path to your .pfx) and `CSC_KEY_PASSWORD` before building; unsigned installers make Windows SmartScreen warn on first run. (Build it on Windows; on Linux or Mac the last step needs Wine.)
 
 Or let GitHub build it: push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) and the Release workflow builds the installer on a Windows runner and attaches it to a GitHub release. It never runs unless you push a tag or start it from the Actions tab, and it uses your account's Actions minutes.
 
@@ -83,7 +90,7 @@ Or let GitHub build it: push a version tag (`git tag v0.1.0 && git push origin v
 
 ## What has been tested, and what to check on your PC
 
-Tested on a Linux build machine (92 tests): the trigger engine, chat parsing and the streamList/polling fallback with fake YouTube responses, the mic recorder with a stand-in whisper, the Claude request shape and responses with a stubbed API, and the full stream → trigger → Claude → clip path against a fake OBS server with real ffmpeg, including exact cut offsets.
+Tested on a Linux build machine (95 tests): the trigger engine, chat parsing and the streamList/polling fallback with fake YouTube responses, the mic recorder with a stand-in whisper, the Claude request shape and responses with a stubbed API, and the full stream → trigger → Claude → clip path against a fake OBS server with real ffmpeg, including exact cut offsets. The database code is tested against an in-memory stand-in for MongoDB that checks the exact driver calls.
 
 Not tested yet, because they need your PC or your accounts:
 
@@ -91,6 +98,7 @@ Not tested yet, because they need your PC or your accounts:
 - Your mic through ffmpeg's dshow input and real whisper.cpp transcription speed.
 - YouTube sign-in and live chat during a real stream.
 - Real Claude API calls (no API key was used and nothing was spent).
+- A real MongoDB server (none could be run on the build machine).
 - The Electron window itself, the installer and auto-update.
 - Hotkey-to-MP4 time: about 10.5 s for a 1080p clip on a slow cloud CPU; the design target is under 10 s.
 

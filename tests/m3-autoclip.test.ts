@@ -54,11 +54,11 @@ describe('M3: trigger -> Claude -> clip', () => {
     const sid = app.sessions.sessionId!;
     const start = app.clock.now();
     await play(app, 52, 30);
-    await waitFor(() => app.db.listClips(sid).length === 1, 30_000);
+    await waitFor(async () => (await app.db.listClips(sid)).length === 1, 30_000);
 
     expect(calls).toHaveLength(1);
     expect(calls[0].model).toBe('claude-haiku-5-5');
-    const clip = app.db.listClips(sid)[0];
+    const clip = (await app.db.listClips(sid))[0];
     expect(clip).toMatchObject({ title: 'The chair broke mid-sentence', category: 'funny', score: 91 });
     expect(clip.end_ts - clip.start_ts).toBe(20_000);
     expect(existsSync(clip.path)).toBe(true);
@@ -66,7 +66,7 @@ describe('M3: trigger -> Claude -> clip', () => {
     expect(probeDuration(clip.path)).toBeLessThan(20.2);
 
     // Trigger fired at ~30 s, so the window is ~[-15 s, 45 s] and Claude's 35 s mark is ~20 s.
-    const cand = app.db.listCandidates(sid)[0];
+    const cand = (await app.db.listCandidates(sid))[0];
     expect(clip.start_ts).toBe(cand.window_start + 35_000);
     // The replay file is 90 s and ends when it was saved (at 51-52 s), so it starts at about -38.5 s.
     const saveAt = app.clock.now();
@@ -75,7 +75,7 @@ describe('M3: trigger -> Claude -> clip', () => {
     expect(cand.reason).toMatch(/mic \+\d+ dB/);
     expect(JSON.parse(cand.decision_json!)).toMatchObject({ is_highlight: true, score: 91 });
     expect(cand.cost_usd).toBeCloseTo((20_000 * 0.10 + 150 * 0.50) / 1e6, 9);
-    expect(app.db.getSession(sid)!.cost_usd).toBeCloseTo(cand.cost_usd!, 9);
+    expect((await app.db.getSession(sid))!.cost_usd).toBeCloseTo(cand.cost_usd!, 9);
     expect(start).toBeLessThan(clip.start_ts);
     await app.close();
   });
@@ -88,9 +88,9 @@ describe('M3: trigger -> Claude -> clip', () => {
     const sid = app.sessions.sessionId!;
     await play(app, 52, 30);
     await waitFor(() => calls.length === 1);
-    await waitFor(() => app.db.listCandidates(sid)[0]?.decision_json != null);
+    await waitFor(async () => (await app.db.listCandidates(sid))[0]?.decision_json != null);
     await new Promise((r) => setTimeout(r, 300));
-    expect(app.db.listClips(sid)).toHaveLength(0);
+    expect(await app.db.listClips(sid)).toHaveLength(0);
     expect(app.server.requests.some((r) => r.requestType === 'SaveReplayBuffer')).toBe(false);
     await app.close();
   });

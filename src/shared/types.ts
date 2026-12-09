@@ -36,6 +36,7 @@ export interface AppSettings {
   autoClip: boolean;              // run HighlightJudge + auto-cut
   googleClientId: string;         // OAuth desktop client from the user's own Google Cloud project
   recordSignals: boolean;         // write signals to a JSONL file for the replay harness
+  mongoUrl: string;               // MongoDB connection string (default mongodb://127.0.0.1:27017/clipper)
 }
 
 export type ObsConnState = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -117,6 +118,8 @@ export interface StatusSnapshot {
   queuedCandidates: number;
   hasApiKey: boolean;
   hasGoogleToken: boolean;
+  database: 'mongo' | 'memory';  // 'memory' = MongoDB not reachable, list resets on close
+  databaseDetail?: string;
 }
 
 export interface ClipCreatedEvent {
@@ -144,6 +147,7 @@ export interface ClipperApi {
   trimClip(id: string, startS: number, endS: number): Promise<{ ok: boolean; error?: string; clip?: ClipRow }>;
   revealClip(id: string): Promise<void>;
   models(): Promise<ModelInfo[]>;
+  testDatabase(url: string): Promise<{ ok: boolean; error?: string }>;
   on(channel: 'status', cb: (s: StatusSnapshot) => void): () => void;
   on(channel: 'signal', cb: (t: SignalTick) => void): () => void;
   on(channel: 'clip:created', cb: (e: ClipCreatedEvent) => void): () => void;

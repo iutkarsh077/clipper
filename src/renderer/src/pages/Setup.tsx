@@ -16,6 +16,7 @@ export function SetupPage({ status }: { status: StatusSnapshot | null }) {
   const [ytMsg, setYtMsg] = useState<string | null>(null);
   const [mics, setMics] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
+  const [dbMsg, setDbMsg] = useState<string | null>(null);
 
   useEffect(() => { void api.getSettings().then(setS); void api.listMicDevices().then(setMics); }, []);
   useEffect(() => { if (status?.obs === 'connected') void api.checkObsSettings().then(setChecks); }, [status?.obs]);
@@ -115,6 +116,19 @@ export function SetupPage({ status }: { status: StatusSnapshot | null }) {
           <Field label="Trigger threshold (0–1)" hint="Lower asks Claude more often."><input type="number" step="0.05" value={s.triggerThreshold} onChange={num('triggerThreshold')} /></Field>
         </div>
         <label><input type="checkbox" checked={s.recordSignals} onChange={(e) => set('recordSignals', e.target.checked)} style={{ width: 'auto', marginRight: 8 }} />Save each stream's signals (signals.jsonl) for offline tuning</label>
+      </div>
+
+      <div className="card">
+        <h2>6. Database</h2>
+        <p className="muted">Clipper keeps the clip list, titles and your reviews in MongoDB. The video files themselves always stay in your clips folder on this PC. Install MongoDB Community Server and leave the default below.</p>
+        <Field label="MongoDB connection string" hint="Restart Clipper after changing this.">
+          <div className="row">
+            <input value={s.mongoUrl} onChange={txt('mongoUrl')} style={{ flex: 1, width: 'auto' }} />
+            <button onClick={async () => { setDbMsg('Testing…'); const r = await api.testDatabase(s.mongoUrl); setDbMsg(r.ok ? 'Connected.' : `Could not connect: ${r.error}`); }}>Test</button>
+          </div>
+        </Field>
+        {dbMsg && <p className="muted">{dbMsg}</p>}
+        {status?.database === 'memory' && <p style={{ color: 'var(--warn)' }}>{status.databaseDetail ?? 'MongoDB is not connected, so the clip list resets when Clipper closes.'}</p>}
       </div>
 
       <div className="row" style={{ position: 'sticky', bottom: 0, background: 'var(--bg)', padding: '10px 0' }}>

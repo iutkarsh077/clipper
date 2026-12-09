@@ -14,7 +14,7 @@ import type { SignalStore } from '../signals/SignalStore';
 import type { TriggerEngine } from '../signals/TriggerEngine';
 import type { HighlightJudge, JudgeError } from '../ai/HighlightJudge';
 import type { ClipCutter } from '../clips/ClipCutter';
-import type { Db } from '../db/Db';
+import type { Store } from '../db/Store';
 
 export interface SessionDeps {
   obs: ObsClient;
@@ -25,7 +25,7 @@ export interface SessionDeps {
   levels: LevelMeter;
   mic: MicTranscriber;
   cutter: ClipCutter;
-  db: Db;
+  db: Store;
   settings: () => AppSettings;
   /** Returns a chat client when YouTube is connected, else null. */
   chat: () => YouTubeChatClient | null;
@@ -101,7 +101,7 @@ export class SessionManager extends EventEmitter {
     this.sessionId = newId();
     this.sessionCost = 0;
     this.judgePaused = null;
-    this.d.db.insertSession({ id: this.sessionId, started_at: now, model: s.model });
+    await this.save(this.d.db.insertSession({ id: this.sessionId, started_at: now, model: s.model }));
     log.info(`Session ${this.sessionId} started (model ${s.model})`);
     // 4. Components.
     this.d.store.clear();
@@ -115,7 +115,7 @@ export class SessionManager extends EventEmitter {
       chat.removeAllListeners('state');
       chat.removeAllListeners('broadcast');
       chat.on('state', (st: StatusSnapshot['youtube'], detail?: string) => { this.status.youtube = st; this.status.youtubeDetail = detail; this.pushStatus(); });
-      chat.on('broadcast', (id: string) => { if (this.sessionId) this.d.db.setBroadcastId(this.sessionId, id); });
+      chat.on('broadcast', (id: string) => { if (this.sessionId) void this.save(this.d.db.setBroadcastId(this.sessionId, id)); });
       chat.opts.streamLatencyMs = s.streamLatencyMs;
       chat.start();
     } else this.status.youtube = 'not-connected';
@@ -140,7 +140,7 @@ export class SessionManager extends EventEmitter {
       await this.d.obs.call('StopReplayBuffer').catch(() => undefined);
       this.weStartedReplay = false;
     }
-    if (this.sessionId) this.d.db.endSession(this.sessionId, this.d.clock.now());
+    if (this.sessionId) await this.save(this.d.db.endSession(this.sessionId, this.d.clock.now()));
     log.info(`Session ${this.sessionId} ended; cost $${this.sessionCost.toFixed(4)}`);
     this.stopRecorder();
     this.sessionId = null;
@@ -154,7 +154,7 @@ export class SessionManager extends EventEmitter {
   async clipNow(): Promise<ClipRow> {
     const s = this.d.settings();
     const now = this.d.clock.now();
-    const sessionId = this.sessionId ?? this.manualSessionId(now);
+    const sessionId = this.sessionId ?? await this.manualSessionId(now);
     const row = await this.d.cutter.cut({
       sessionId, candidateId: null,
       clipStart: now - s.manualClipSeconds * 1000, clipEnd: now,
@@ -171,10 +171,14 @@ export class SessionManager extends EventEmitter {
     return ts;
   }
 
-  private manualSessionId(now: number): string {
+  private manualIds = new Set<string>();
+  private async manualSessionId(now: number): Promise<string> {
     const d = new Date(now);
     const id = `manual-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-    if (!this.d.db.getSession(id)) this.d.db.insertSession({ id, started_at: now, model: 'manual' });
+    if (!this.manualIds.has(id)) {
+      this.manualIds.add(id); // set first so two quick hotkey presses don't both insert
+      await this.save((async () => { if (!(await this.d.db.getSession(id))) await this.d.db.insertSession({ id, started_at: now, model: 'manual' }); })());
+    }
     return id;
   }
 
@@ -189,7 +193,7 @@ export class SessionManager extends EventEmitter {
   private async judgeOne(c: Candidate) {
     const s = this.d.settings();
     this.record({ type: 'candidate', ts: c.createdAt, data: c });
-    this.d.db.insertCandidate({ id: c.id, session_id: c.sessionId, window_start: c.windowStart, window_end: c.windowEnd, reason: c.reason, decision_json: null, input_tokens: null, output_tokens: null, cost_usd: null, created_at: c.createdAt });
+    await this.save(this.d.db.insertCandidate({ id: c.id, session_id: c.sessionId, window_start: c.windowStart, window_end: c.windowEnd, reason: c.reason, decision_json: null, input_tokens: null, output_tokens: null, cost_usd: null, created_at: c.createdAt }));
     const judge = this.d.judge();
     if (!s.autoClip || !judge) return;
     if (this.judgePaused) {
@@ -215,8 +219,8 @@ export class SessionManager extends EventEmitter {
     }
     this.d.trigger.markJudged(c.windowEnd);
     this.sessionCost += res.costUsd;
-    this.d.db.updateCandidateDecision(c.id, JSON.stringify(res.decision), res.usage.input_tokens + (res.usage.cache_read_input_tokens ?? 0) + (res.usage.cache_creation_input_tokens ?? 0), res.usage.output_tokens, res.costUsd);
-    this.d.db.addSessionCost(c.sessionId, res.costUsd);
+    await this.save(this.d.db.updateCandidateDecision(c.id, JSON.stringify(res.decision), res.usage.input_tokens + (res.usage.cache_read_input_tokens ?? 0) + (res.usage.cache_creation_input_tokens ?? 0), res.usage.output_tokens, res.costUsd));
+    await this.save(this.d.db.addSessionCost(c.sessionId, res.costUsd));
     this.record({ type: 'decision', ts: this.d.clock.now(), data: { candidateId: c.id, ...res.decision, costUsd: res.costUsd } });
     this.pushStatus();
     const dec = res.decision;
@@ -230,6 +234,15 @@ export class SessionManager extends EventEmitter {
       } catch (e) {
         this.banner('warn', `A highlight was found but could not be cut: ${(e as Error).message}`);
       }
+    }
+  }
+
+  /** Database writes never stop clipping: a failure is logged and shown once. */
+  private dbWarned = false;
+  private async save(p: Promise<unknown>) {
+    try { await p; } catch (e) {
+      log.error(`Database write failed: ${e}`);
+      if (!this.dbWarned) { this.dbWarned = true; this.banner('warn', `Could not save to the database (${(e as Error).message}). Clips are still saved as files in your clips folder.`); }
     }
   }
 
@@ -272,7 +285,7 @@ export class SessionManager extends EventEmitter {
     this.emit('banner', { level, text });
   }
 
-  snapshot(extra: { hasApiKey: boolean; hasGoogleToken: boolean }): StatusSnapshot {
+  snapshot(extra: { hasApiKey: boolean; hasGoogleToken: boolean; database?: 'mongo' | 'memory'; databaseDetail?: string }): StatusSnapshot {
     const s = this.d.settings();
     const judgeOn = s.autoClip && extra.hasApiKey;
     return {
@@ -291,6 +304,8 @@ export class SessionManager extends EventEmitter {
       queuedCandidates: this.d.trigger.queue.size + this.judgeQueue,
       hasApiKey: extra.hasApiKey,
       hasGoogleToken: extra.hasGoogleToken,
+      database: extra.database ?? 'memory',
+      databaseDetail: extra.databaseDetail,
     };
   }
 

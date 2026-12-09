@@ -20,7 +20,7 @@ import { TriggerEngine } from './signals/TriggerEngine';
 import { HighlightJudge } from './ai/HighlightJudge';
 import { ClipCutter, trimClip } from './clips/ClipCutter';
 import { SessionManager } from './session/SessionManager';
-import { Db } from './db/Db';
+import { connectMongo, memoryStore, redactMongoUrl, type Store } from './db/Store';
 import { SettingsStore, defaultSettings } from './settings/Settings';
 import { Secrets } from './settings/Secrets';
 
@@ -31,13 +31,24 @@ if (!app.requestSingleInstanceLock()) app.quit();
 
 let win: BrowserWindow | null = null;
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   const userData = app.getPath('userData'); // %APPDATA%\Clipper
   const settings = new SettingsStore(join(userData, 'settings.json'), defaultSettings(homedir(), tmpdir()));
   const secrets = new Secrets(join(userData, 'secrets.json'), safeStorage);
-  const db = new Db(join(userData, 'clipper.db'));
   const clock = systemClock;
   const s0 = settings.get();
+  // Clip files live in the clips folder on this PC; MongoDB keeps the list,
+  // titles and review state. If MongoDB isn't running, keep going in memory.
+  let db: Store;
+  let dbProblem: string | undefined;
+  try {
+    db = await connectMongo(s0.mongoUrl);
+    log.info(`Connected to MongoDB at ${redactMongoUrl(s0.mongoUrl)}`);
+  } catch (e) {
+    dbProblem = `Could not reach MongoDB at ${redactMongoUrl(s0.mongoUrl)} (${(e as Error).message}). Clips are still saved to your clips folder, but this list resets when Clipper closes. Start MongoDB, then restart Clipper.`;
+    log.error(dbProblem);
+    db = memoryStore();
+  }
 
   const obs = new ObsClient({ host: s0.obsHost, port: s0.obsPort, password: secrets.get('obsPassword') ?? undefined });
   const store = new SignalStore(clock);
@@ -75,7 +86,7 @@ app.whenReady().then(() => {
   const sessions = new SessionManager({ obs, clock, store, trigger, frames, levels, mic, cutter, db, settings: () => settings.get(), chat: getChat, judge: getJudge });
 
   const send = (channel: string, payload: unknown) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); };
-  const snapshot = () => sessions.snapshot({ hasApiKey: secrets.has('anthropicApiKey'), hasGoogleToken: secrets.has('googleRefreshToken') });
+  const snapshot = () => sessions.snapshot({ hasApiKey: secrets.has('anthropicApiKey'), hasGoogleToken: secrets.has('googleRefreshToken'), database: db.kind, databaseDetail: dbProblem });
   sessions.on('status-changed', () => send('status', snapshot()));
   sessions.on('banner', (b) => send('banner', b));
   sessions.on('clip', (row: ClipRow) => {
@@ -156,29 +167,36 @@ app.whenReady().then(() => {
   ipcMain.handle('mic:list', () => listMicDevices(settings.get().ffmpegPath).catch(() => []));
   ipcMain.handle('status:get', () => snapshot());
   ipcMain.handle('clip:now', async () => { const r = await clipNow(); return r.ok ? { ok: true } : r; });
-  ipcMain.handle('clips:list', (_e, sessionId?: string) => db.listClips(sessionId));
+  ipcMain.handle('clips:list', (_e, sessionId?: string) => db.listClips(sessionId || undefined));
   ipcMain.handle('sessions:list', () => db.listSessions());
   ipcMain.handle('clips:keepRate', (_e, sessionId?: string) => db.keepRate(sessionId || undefined));
-  ipcMain.handle('clip:update', (_e, id: string, patch: { title?: string; status?: ClipRow['status']; feedback?: number | null }) => {
+  ipcMain.handle('clip:update', async (_e, id: string, patch: { title?: string; status?: ClipRow['status']; feedback?: number | null }) => {
     // The renderer may change only these three fields (never a file path).
     const safe: { title?: string; status?: ClipRow['status']; feedback?: number | null } = {};
     if (typeof patch.title === 'string') safe.title = patch.title.slice(0, 200);
     if (patch.status === 'new' || patch.status === 'kept' || patch.status === 'deleted') safe.status = patch.status;
     if (patch.feedback === null || patch.feedback === 1 || patch.feedback === -1) safe.feedback = patch.feedback;
-    const row = db.updateClip(id, safe) ?? null;
+    const row = (await db.updateClip(id, safe)) ?? null;
     if (row && safe.status === 'deleted') for (const f of [row.path, row.thumb_path]) if (f) { try { rmSync(f, { force: true }); } catch (e) { log.warn(`Could not delete ${f}: ${e}`); } }
     return row;
   });
   ipcMain.handle('clip:trim', async (_e, id: string, startS: number, endS: number) => {
-    const row = db.getClip(id);
+    const row = await db.getClip(id);
     if (!row) return { ok: false, error: 'Clip not found' };
     try {
       const t = await trimClip(settings.get().ffmpegPath, row, Number(startS), Number(endS));
-      return { ok: true, clip: db.updateClip(id, t) };
+      return { ok: true, clip: await db.updateClip(id, t) };
     } catch (e) { return { ok: false, error: (e as Error).message }; }
   });
-  ipcMain.handle('clip:reveal', (_e, id: string) => { const row = db.getClip(id); if (row) shell.showItemInFolder(row.path); });
+  ipcMain.handle('clip:reveal', async (_e, id: string) => { const row = await db.getClip(id); if (row) shell.showItemInFolder(row.path); });
   ipcMain.handle('models', () => MODELS);
+  ipcMain.handle('db:test', async (_e, url: string) => {
+    try {
+      const t = await connectMongo(String(url), 4000);
+      await t.close();
+      return { ok: true };
+    } catch (e) { return { ok: false, error: (e as Error).message }; }
+  });
 
   // ---- window ----------------------------------------------------------------
   win = new BrowserWindow({

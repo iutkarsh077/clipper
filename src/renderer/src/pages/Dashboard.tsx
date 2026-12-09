@@ -61,6 +61,7 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
           {status.obs !== 'connected' && <> <a href="#" onClick={onOpenSetup}>Connect OBS in Setup.</a></>}
         </p>
         {status.judgeDetail && status.judge !== 'ready' && <p style={{ color: 'var(--warn)', marginBottom: 0 }}>{status.judgeDetail}</p>}
+        {status.database === 'memory' && <p style={{ color: 'var(--warn)', marginBottom: 0 }}>{status.databaseDetail ?? 'MongoDB is not connected, so the clip list resets when Clipper closes.'} <a href="#" onClick={onOpenSetup}>Database settings</a></p>}
       </div>
 
       <div className="grid2">

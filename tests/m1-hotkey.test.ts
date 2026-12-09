@@ -12,11 +12,11 @@ describe('M1: session start/stop and the "clip last 60 s" hotkey', () => {
     await waitFor(() => app.sessions.sessionId !== null);
     await waitFor(() => app.server.state.replayBuffer);
     const sid = app.sessions.sessionId!;
-    expect(app.db.getSession(sid)).toMatchObject({ model: 'claude-haiku-5-5', ended_at: null });
+    expect(await app.db.getSession(sid)).toMatchObject({ model: 'claude-haiku-5-5', ended_at: null });
     app.server.stopStream();
     await waitFor(() => app.sessions.sessionId === null);
     expect(app.server.state.replayBuffer).toBe(false); // we started it, so we stop it
-    expect(app.db.getSession(sid)!.ended_at).toBeTypeOf('number');
+    expect((await app.db.getSession(sid))!.ended_at).toBeTypeOf('number');
     await app.close();
   });
 
@@ -58,7 +58,7 @@ describe('M1: session start/stop and the "clip last 60 s" hotkey', () => {
     // The file is 90 s and ends "now", so the last 60 s start at second 30.
     expect(secondForLuma(firstFrameLuma(row.path))).toBe(30);
     expect(row.end_ts - row.start_ts).toBe(60_000);
-    expect(app.db.listClips(row.session_id)).toHaveLength(1);
+    expect(await app.db.listClips(row.session_id)).toHaveLength(1);
     // replay file removed after cutting
     expect(readdirSync(app.dir).filter((f) => f.endsWith('.mkv'))).toEqual([]);
     // signal log records the manual clip for the replay harness

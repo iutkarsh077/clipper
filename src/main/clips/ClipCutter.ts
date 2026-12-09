@@ -121,7 +121,7 @@ export class ClipCutter extends EventEmitter {
     private obs: ObsApi,
     private clock: Clock,
     private opts: ClipCutterOptions,
-    private onRow: (row: ClipRow) => void = () => undefined,
+    private onRow: (row: ClipRow) => void | Promise<void> = () => undefined,
   ) { super(); }
 
   configure(opts: Partial<ClipCutterOptions>) { this.opts = { ...this.opts, ...opts }; }
@@ -247,7 +247,7 @@ export class ClipCutter extends EventEmitter {
       status: 'new',
       feedback: null,
     };
-    this.onRow(row);
+    try { await this.onRow(row); } catch (e) { log.error(`Could not save clip ${row.id} to the database: ${e}`); }
     this.emit('clip', row);
     return row;
   }
