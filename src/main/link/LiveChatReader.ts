@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Clock } from '../core/clock';
 import { log } from '../core/log';
@@ -77,6 +77,47 @@ export function parseLiveChatLine(line: string): ChatMessage[] {
   return out;
 }
 
+/**
+ * How late chat reaches us, and how far off this PC's clock is from YouTube's.
+ *
+ * yt-dlp asks YouTube for new chat, then waits the `timeoutMs` YouTube gives
+ * (often 5 to 10 s) before it writes the batch, so a message lands here
+ * anywhere from a few seconds to about 20 s after it was sent. Scoring has to
+ * look that far back or it never sees the chat. Message times come from
+ * YouTube's clock; if this PC's clock is off, every message looks like it is
+ * from the future or from long ago, so the shift is measured and taken out.
+ */
+export class ChatTiming {
+  private delays: number[] = [];   // arrival - YouTube time, last 300 messages
+  private shift = 0;               // added to YouTube times to put them on this PC's clock
+
+  /** Records a batch that arrived at `now` and returns the shift to add to its times. */
+  add(now: number, times: number[]): number {
+    for (const t of times) this.delays.push(now - t);
+    if (this.delays.length > 300) this.delays.splice(0, this.delays.length - 300);
+    const min = Math.min(...this.delays);
+    // A message can't arrive before it was sent: a negative delay means this PC's clock is behind.
+    // Every message older than 90 s means the clock is ahead (or chat stalled for a long time).
+    let want = 0;
+    if (min < -1000) want = min - 500;
+    else if (min > 90_000) want = min - 3000;
+    if (Math.abs(want - this.shift) > 2000) this.shift = want;
+    return this.shift;
+  }
+
+  get clockShiftMs() { return this.shift; }
+
+  /** How far back scoring should look so most chat has arrived (null until there is enough chat). */
+  lagHint(): number | null {
+    if (this.delays.length < 10) return null;
+    const d = this.delays.map((x) => x - this.shift).sort((a, b) => a - b);
+    const p90 = d[Math.floor(d.length * 0.9)];
+    return Math.min(45_000, Math.max(0, Math.round(p90 + 1500)));
+  }
+
+  reset() { this.delays = []; this.shift = 0; }
+}
+
 export interface LiveChatReaderOptions {
   ytDlpPath: string;
   workDir: string;
@@ -92,15 +133,23 @@ export class LiveChatReader extends EventEmitter {
   private proc: ChildProcess | null = null;
   private timer: { clear(): void } | null = null;
   private pos = 0;
-  private partial = '';
+  private partial: Buffer = Buffer.alloc(0);
+  private exited = false;
   private file = '';
   private stopping = false;
   private seen = 0;
   private runNo = 0;
+  private startedAt = 0;
+  private lastNote = 0;
+  private warnedQuiet = false;
+  private tail = '';
+  readonly timing = new ChatTiming();
 
   constructor(private store: SignalStore, private clock: Clock, public opts: LiveChatReaderOptions) { super(); }
 
   get messagesSeen() { return this.seen; }
+  /** How far back scoring should look so chat has arrived; null until enough chat came in. */
+  lagHint() { return this.timing.lagHint(); }
 
   start(videoUrl: string) {
     if (this.proc) { killTree(this.proc, true); this.proc = null; } // an old reader that never closed
@@ -111,50 +160,109 @@ export class LiveChatReader extends EventEmitter {
     mkdirSync(runDir, { recursive: true });
     this.file = join(runDir, 'chat.live_chat.json');
     this.pos = 0;
-    this.partial = '';
+    this.partial = Buffer.alloc(0);
     this.stopping = false;
+    this.exited = false;
+    this.seen = 0;
+    this.startedAt = this.clock.now();
+    this.lastNote = 0;
+    this.warnedQuiet = false;
+    this.timing.reset();
+    log.info(`Chat reader started for ${videoUrl}, writing to ${this.file}`);
     const args = [...jsRuntimeArgs(this.opts.ytDlpPath), '--no-warnings', '--ignore-no-formats-error', '--skip-download', '--write-subs', '--sub-langs', 'live_chat', '--no-part', '--no-playlist', '-o', join(runDir, 'chat'), videoUrl];
     const p = spawn(this.opts.ytDlpPath, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     this.proc = p;
-    let tail = '';
-    p.stderr!.on('data', (d: Buffer) => { tail = (tail + d.toString()).slice(-2000); });
+    this.tail = '';
+    p.stderr!.on('data', (d: Buffer) => { this.tail = (this.tail + d.toString()).slice(-2000); });
     p.on('error', (e) => { this.proc = null; this.emit('state', 'error', `Could not start yt-dlp for chat: ${e.message}`); });
     // 'exit', not 'close': a leftover child can keep the pipes open long after yt-dlp itself ends.
     p.on('exit', (code) => {
       if (this.proc !== p) return;
       this.proc = null;
+      this.exited = true;
       this.poll();
       if (!this.stopping) {
-        if (code !== 0) log.warn(`Chat reader exited (${code}): ${tail.trim().split(/\r?\n/).slice(-2).join(' | ')}`);
+        log.warn(`Chat reader exited (${code}) after ${this.seen} messages: ${this.lastErr() || 'no message from yt-dlp'}`);
         this.emit('state', code === 0 ? 'off' : 'error', code === 0 ? 'Chat ended.' : 'Live chat stopped; clips still use video and audio.');
       }
     });
     this.timer?.clear();
     this.timer = this.clock.setInterval(() => this.poll(), 1000);
-    this.emit('state', 'live');
+    this.emit('state', 'live', 'Waiting for the first chat messages.');
+  }
+
+  /** The last couple of lines yt-dlp printed on stderr. */
+  private lastErr() { return this.tail.trim().split(/\r?\n/).slice(-2).join(' | '); }
+
+  /** Shows how chat is going on the Chat pill, and says so in the log when nothing arrives. */
+  private note(now: number) {
+    if (this.seen > 0) {
+      if (now - this.lastNote < 5000) return;
+      this.lastNote = now;
+      const lag = this.timing.lagHint();
+      const shift = this.timing.clockShiftMs;
+      const parts = [`${this.seen.toLocaleString('en-US')} chat messages read`];
+      if (lag != null) parts.push(`arriving about ${Math.round(lag / 1000)} s late`);
+      if (Math.abs(shift) >= 2000) parts.push(`PC clock is ${Math.round(Math.abs(shift) / 1000)} s ${shift < 0 ? 'behind' : 'ahead of'} YouTube (corrected)`);
+      this.emit('state', 'live', parts.join(', ') + '.');
+    } else if (!this.warnedQuiet && now - this.startedAt > 60_000) {
+      this.warnedQuiet = true;
+      const file = existsSync(this.file) ? 'the chat file exists but has no messages' : 'the chat file was never created';
+      log.warn(`No chat messages after 60 s (${file}: ${this.file}). yt-dlp says: ${this.lastErr() || 'nothing'}`);
+      this.emit('state', 'live', `No chat messages yet (${file}). ${this.lastErr()}`.trim());
+    }
   }
 
   /** Reads lines added since the last poll; exposed for tests. */
   poll() {
-    if (!this.file || !existsSync(this.file)) return;
-    let size: number;
-    try { size = statSync(this.file).size; } catch { return; }
-    if (size < this.pos) { this.pos = 0; this.partial = ''; } // file was restarted
-    if (size === this.pos) return;
-    const fd = openSync(this.file, 'r');
-    try {
-      const buf = Buffer.alloc(size - this.pos);
-      readSync(fd, buf, 0, buf.length, this.pos);
-      this.pos = size;
-      const text = this.partial + buf.toString('utf8');
-      const lines = text.split('\n');
-      this.partial = lines.pop() ?? '';
-      for (const line of lines) {
-        for (const m of parseLiveChatLine(line)) {
+    const now = this.clock.now();
+    const data = this.readNew();
+    if (data.length) {
+      // Only whole lines; the rest (and any half-written character) waits for the next read.
+      const all = this.partial.length ? Buffer.concat([this.partial, data]) : data;
+      const end = all.lastIndexOf(0x0a);
+      this.partial = Buffer.from(end < 0 ? all : all.subarray(end + 1));
+      const batch: ChatMessage[] = [];
+      if (end >= 0) for (const line of all.subarray(0, end).toString('utf8').split('\n')) batch.push(...parseLiveChatLine(line));
+      if (batch.length) {
+        const shift = this.timing.add(now, batch.map((m) => m.ts));
+        for (const m of batch) {
           this.seen++;
-          this.store.pushChat({ ...m, ts: m.ts - this.opts.latencyMs });
+          this.store.pushChat({ ...m, ts: m.ts + shift - this.opts.latencyMs });
         }
       }
+    }
+    if (!this.stopping && !this.exited) this.note(now);
+  }
+
+  /**
+   * Reads whatever was added to the chat file since last time. Reads until the
+   * end instead of trusting the file size: on Windows the size another process
+   * is still writing can read as stale.
+   */
+  private readNew(): Buffer {
+    const none = Buffer.alloc(0);
+    if (!this.file || !existsSync(this.file)) return none;
+    let fd: number;
+    try { fd = openSync(this.file, 'r'); } catch { return none; }
+    try {
+      const chunks: Buffer[] = [];
+      const buf = Buffer.alloc(64 * 1024);
+      for (;;) {
+        const n = readSync(fd, buf, 0, buf.length, this.pos);
+        if (n <= 0) break;
+        chunks.push(Buffer.from(buf.subarray(0, n)));
+        this.pos += n;
+      }
+      if (!chunks.length && this.pos > 0) {
+        // Nothing new: check the file wasn't started over (shorter than what we read).
+        const probe = readSync(fd, Buffer.alloc(1), 0, 1, this.pos - 1);
+        if (probe === 0) { this.pos = 0; this.partial = none; return this.readNew(); }
+      }
+      return Buffer.concat(chunks);
+    } catch (e) {
+      log.warn(`Could not read the chat file: ${(e as Error).message}`);
+      return none;
     } finally { closeSync(fd); }
   }
 

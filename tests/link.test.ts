@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { systemClock } from '../src/main/core/clock';
+import { FakeClock, systemClock } from '../src/main/core/clock';
 import { SignalStore } from '../src/main/signals/SignalStore';
 import { TriggerEngine } from '../src/main/signals/TriggerEngine';
 import { FrameSampler } from '../src/main/obs/FrameSampler';
@@ -14,7 +14,7 @@ import { defaultSettings } from '../src/main/settings/Settings';
 import type { HighlightJudge } from '../src/main/ai/HighlightJudge';
 import type { AppSettings, Candidate, Decision } from '../src/shared/types';
 import { liveUrlFor, parseResolveOutput, buildResolveArgs, jsRuntimeArgs, describeFormats, buildFormatListArgs } from '../src/main/link/resolve';
-import { parseLiveChatLine, LiveChatReader } from '../src/main/link/LiveChatReader';
+import { parseLiveChatLine, LiveChatReader, ChatTiming } from '../src/main/link/LiveChatReader';
 import { blockPeaks, buildLinkRecorderArgs, hlsInputArgs, parseOpened } from '../src/main/link/LinkRecorder';
 import { LinkSource } from '../src/main/link/LinkSource';
 import type { LiveCheck } from '../src/main/link/resolve';
@@ -391,4 +391,99 @@ describe('link mode: chat, signals and switching streams', () => {
     expect(r.banners.some((b) => /Could not start recording/.test(b))).toBe(true);
     await r.close();
   }, 30_000);
+});
+
+describe('link mode: chat that arrives late, or with the PC clock off', () => {
+  it('measures how late chat is and how far off the PC clock is', () => {
+    const now = 1_765_000_000_000;
+    const ok = new ChatTiming();
+    expect(ok.lagHint()).toBeNull();
+    expect(ok.add(now, Array.from({ length: 20 }, (_, i) => now - 5000 - i * 500))).toBe(0);
+    expect(ok.lagHint()).toBeGreaterThan(14_000);
+    expect(ok.lagHint()).toBeLessThan(17_000);
+
+    const behind = new ChatTiming(); // YouTube's times are 40 s ahead of this PC
+    const s1 = behind.add(now, Array.from({ length: 20 }, (_, i) => now + 40_000 - 3000 - i * 400));
+    expect(s1).toBeLessThan(-30_000);
+    expect(behind.lagHint()).toBeLessThan(12_000);
+
+    const ahead = new ChatTiming(); // this PC is 5 minutes ahead
+    expect(ahead.add(now, Array.from({ length: 20 }, (_, i) => now - 300_000 - 4000 - i * 300))).toBeGreaterThan(290_000);
+  });
+
+  // yt-dlp asks YouTube for chat, then sleeps the timeoutMs YouTube gives before writing the batch,
+  // so each message lands 10 to 20 s after it was sent. Scoring 8 s back never saw any of it.
+  async function lateChat(opts: { clockOffsetMs: number; adaptive: boolean }) {
+    const dir = tempDir();
+    const fake = join(dir, 'idle-yt-dlp');
+    writeFileSync(fake, '#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n');
+    chmodSync(fake, 0o755);
+    const clock = new FakeClock(1_765_000_000_000);
+    const store = new SignalStore(clock);
+    const reader = new LiveChatReader(store, clock, { ytDlpPath: fake, workDir: join(dir, 'chat'), latencyMs: 0 });
+    const trigger = new TriggerEngine(store, clock, { threshold: 0.6, sweeps: false, lagMs: 8000, lagTarget: opts.adaptive ? () => Math.max(8000, reader.lagHint() ?? 0) : undefined });
+    const ticks: { ts: number; chatPerMin: number }[] = [];
+    trigger.on('tick', (t) => ticks.push(t));
+    reader.start('https://www.youtube.com/watch?v=abcdefghijk');
+    const file = (reader as unknown as { file: string }).file;
+    trigger.start('s');
+    for (let batch = 0; batch < 18; batch++) {
+      const t = clock.now();
+      // 30 messages sent over the last 10 s of a 20 s old window, by YouTube's clock.
+      const lines = Array.from({ length: 30 }, (_, i) => JSON.stringify({ replayChatItemAction: { actions: [textItem(t - 20_000 + i * 333 + opts.clockOffsetMs, 'v', [{ text: 'gg' }])] }, isLive: true }));
+      appendFileSync(file, lines.join('\n') + '\n');
+      clock.advance(10_000);
+    }
+    trigger.stop();
+    await reader.stop();
+    for (let i = 1; i < ticks.length; i++) expect(ticks[i].ts).toBeGreaterThan(ticks[i - 1].ts);
+    return { ticks, reader };
+  }
+
+  it('scoring follows how late chat really arrives, so a busy chat is counted', async () => {
+    const before = await lateChat({ clockOffsetMs: 0, adaptive: false });
+    expect(Math.min(...before.ticks.slice(-60).map((t) => t.chatPerMin))).toBe(0); // fixed 8 s: chat keeps dropping to nothing
+    const after = await lateChat({ clockOffsetMs: 0, adaptive: true });
+    const late = after.ticks.slice(-60).map((t) => t.chatPerMin);
+    expect(Math.min(...late)).toBeGreaterThan(60);  // ~180/min sent; every recent second sees chat
+    expect(after.reader.messagesSeen).toBe(18 * 30);
+  });
+
+  it('counts chat when the PC clock is behind YouTube', async () => {
+    const r = await lateChat({ clockOffsetMs: 45_000, adaptive: true });
+    expect(r.reader.timing.clockShiftMs).toBeLessThan(-30_000);
+    expect(Math.max(...r.ticks.slice(-60).map((t) => t.chatPerMin))).toBeGreaterThan(60);
+  });
+
+  it('counts chat when the PC clock is ahead of YouTube', async () => {
+    const r = await lateChat({ clockOffsetMs: -4 * 60_000, adaptive: true });
+    expect(r.reader.timing.clockShiftMs).toBeGreaterThan(200_000);
+    expect(Math.max(...r.ticks.slice(-60).map((t) => t.chatPerMin))).toBeGreaterThan(60);
+  });
+
+  it('waits for the rest of a line, even when it stops halfway through a character', async () => {
+    const dir = tempDir();
+    const fake = join(dir, 'idle-yt-dlp');
+    writeFileSync(fake, '#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n');
+    chmodSync(fake, 0o755);
+    const clock = new FakeClock(1_765_000_000_000);
+    const store = new SignalStore(clock);
+    const reader = new LiveChatReader(store, clock, { ytDlpPath: fake, workDir: join(dir, 'chat'), latencyMs: 0 });
+    reader.start('https://www.youtube.com/watch?v=abcdefghijk');
+    const file = (reader as unknown as { file: string }).file;
+    const line = Buffer.from(JSON.stringify(textItem(clock.now() - 3000, 'Ravi', [{ text: 'क्या बात 😂' }])) + '\n');
+    const cut = line.indexOf(Buffer.from('😂')) + 2;
+    appendFileSync(file, line.subarray(0, cut));
+    reader.poll();
+    expect(store.chat.items).toHaveLength(0);
+    appendFileSync(file, line.subarray(cut));
+    reader.poll();
+    expect(store.chat.items.map((m) => m.text)).toEqual(['क्या बात 😂']);
+    // yt-dlp started the file over: read it from the top again.
+    writeFileSync(file, JSON.stringify(textItem(clock.now() - 1000, 'Ana', [{ text: 'again' }])) + '\n');
+    reader.poll();
+    expect(store.chat.items.map((m) => m.text)).toEqual(['क्या बात 😂', 'again']);
+    expect(reader.messagesSeen).toBe(2);
+    await reader.stop();
+  });
 });

@@ -197,7 +197,8 @@ export class SessionManager extends EventEmitter {
     this.d.cutter.setSaver((from) => link.saveRecent(from));
     this.status.youtube = 'waiting-for-broadcast';
     // Scoring first, so a problem starting the recording or chat can't leave it off.
-    this.d.trigger.opts = { threshold: s.triggerThreshold, sweeps: s.autoClip && !!this.d.judge(), lagMs: this.linkLagMs };
+    // Chat reaches us several seconds late (more on busy streams), so the scoring follows how late it really is.
+    this.d.trigger.opts = { threshold: s.triggerThreshold, sweeps: s.autoClip && !!this.d.judge(), lagMs: this.linkLagMs, lagTarget: () => Math.max(this.linkLagMs, link.chat.lagHint() ?? 0) };
     this.d.trigger.start(this.sessionId);
     try { link.beginCapture(); } catch (e) { this.banner('error', `Could not start recording the stream: ${(e as Error).message}`); }
     this.pushStatus();

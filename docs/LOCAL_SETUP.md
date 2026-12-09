@@ -112,5 +112,6 @@ The installer lands in `dist\`. Without a code-signing certificate Windows Smart
 - **"Could not reach MongoDB"**: open Services (Win+R, `services.msc`) and start "MongoDB Server". Then restart Clipper.
 - **Link says "isn't live"** while you are live: run `yt-dlp -U`, then press Check again. If yt-dlp says YouTube wants a sign-in, wait a while and try again.
 - **"The channel is live now, but yt-dlp couldn't get the video stream"**: install Deno as in step 5, restart Clipper, and press Check again. If it still fails, run `yt-dlp -U`.
+- **Chat per minute stays at 0**: look at the "Chat:" line under the status pills. It says how many chat messages were read and how late they arrive. If it says no messages after a minute, the VS Code terminal has a "No chat messages after 60 s" line with what yt-dlp reported; run `yt-dlp -U` and restart Clipper.
 - **"Could not run yt-dlp" or "ffmpeg not found"**: put the full path to the .exe on the Setup page, or fix PATH and reopen VS Code.
 - **Claude key rejected**: make sure the key is from console.anthropic.com and that the account has credit.

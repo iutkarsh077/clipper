@@ -100,7 +100,15 @@ export interface TriggerEngineOptions {
    * streamLatencyMs + 2000 (chat delivery) when chat is on, 0 when it is off.
    */
   lagMs?: number;
+  /**
+   * Where lagMs should be, asked every tick (link mode: how late chat is
+   * actually arriving). lagMs moves toward it by at most LAG_STEP_MS a tick,
+   * so scored time never runs backwards.
+   */
+  lagTarget?: () => number | null;
 }
+
+export const LAG_STEP_MS = 500;
 
 /**
  * Every second, scores the recent past from cheap signals and decides *when to
@@ -151,6 +159,11 @@ export class TriggerEngine extends EventEmitter {
   }
 
   tick(wallNow: number) {
+    const target = this.opts.lagTarget?.();
+    if (target != null && Number.isFinite(target)) {
+      const cur = this.opts.lagMs ?? 0;
+      this.opts.lagMs = cur + Math.max(-LAG_STEP_MS, Math.min(LAG_STEP_MS, target - cur));
+    }
     // Score the moment `lag` ago, once every signal about it has arrived.
     const now = wallNow - (this.opts.lagMs ?? 0);
     const m = this.measure(now);
