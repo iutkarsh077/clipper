@@ -103,7 +103,7 @@ export function SetupPage({ status }: { status: StatusSnapshot | null }) {
           <Field label="ffprobe.exe"><input value={s.ffprobePath} onChange={txt('ffprobePath')} /><Found ok={tools?.ffprobePath} /></Field>
           <Field label="whisper-cli.exe (optional, for speech)"><input value={s.whisperPath} onChange={txt('whisperPath')} /><Found ok={tools?.whisperPath} /></Field>
           <Field label="Whisper model (ggml-base.en.bin)"><input value={s.whisperModelPath} onChange={txt('whisperModelPath')} /><Found ok={tools?.whisperModelPath} /></Field>
-          <Field label="Manual clip length, seconds"><input type="number" value={s.manualClipSeconds} onChange={num('manualClipSeconds')} /></Field>
+          <Field label="Manual clip length, seconds" hint="20 to 60. Automatic clips are 20 to 60 s too."><input type="number" min={20} max={60} value={s.manualClipSeconds} onChange={num('manualClipSeconds')} /></Field>
           <Field label="Claude score needed to cut (0–100)"><input type="number" value={s.scoreThreshold} onChange={num('scoreThreshold')} /></Field>
           <Field label="Trigger threshold (0–1)" hint="Lower asks Claude more often."><input type="number" step="0.05" value={s.triggerThreshold} onChange={num('triggerThreshold')} /></Field>
         </div>

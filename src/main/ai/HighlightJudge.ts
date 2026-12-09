@@ -10,7 +10,7 @@ streamer, or a moment chat clearly reacts to. Not a highlight: menus, loading sc
 reading donations, anything showing private information.
 Return is_highlight=false unless a viewer who missed it would want to watch it.
 Choose start_s a few seconds before the build-up and end_s just after the reaction ends.
-Clips are 10-60 s long. Use only times inside the window.
+Clips are 20-60 s long. Use only times inside the window.
 score is 0-100: how much a viewer who missed it would want to watch it.
 title is a short, punchy clip title (max 70 characters). reason says what happens and when, citing times.
 Chat timestamps are already shifted back by the stream latency, so they line up with frames and speech.`;
@@ -43,10 +43,10 @@ const DecisionZ = z.object({
 
 export const FRAMES_PER_WINDOW = 15;
 export const MAX_CHAT_LINES = 150;
-export const MIN_CLIP_S = 10;
+export const MIN_CLIP_S = 20;
 export const MAX_CLIP_S = 60;
 
-/** Keep Claude's times inside the window and 10–60 s long; clamp score to 0–100. */
+/** Keep Claude's times inside the window and 20–60 s long; clamp score to 0–100. */
 export function sanitizeDecision(d: Decision, windowS: number): Decision {
   const score = Math.max(0, Math.min(100, Math.round(d.score)));
   let start = Math.max(0, Math.min(windowS, d.start_s));

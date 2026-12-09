@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Clock } from '../core/clock';
 import { log } from '../core/log';
+import { run as runProc } from '../core/proc';
 import { transcribeChunk, CHUNK_SECONDS } from '../capture/MicTranscriber';
 import { mulToDb } from '../obs/LevelMeter';
 import type { SignalStore } from '../signals/SignalStore';
@@ -74,6 +75,18 @@ export function blockPeaks(pcm: Buffer, samplesPerBlock = LEVEL_RATE / 10): numb
 
 interface Segment { n: number; path: string; openedAt: number; run: number; }
 
+/** Joins MPEG-TS segments byte for byte (whole 188-byte packets only). */
+function joinBytes(segs: Segment[], out: string) {
+  const fd = openSync(out, 'w');
+  try {
+    for (const s of segs) {
+      let data: Buffer;
+      try { data = readFileSync(s.path); } catch { continue; }
+      writeSync(fd, data, 0, data.length - (data.length % 188));
+    }
+  } finally { closeSync(fd); }
+}
+
 /**
  * Records a YouTube live stream on this PC for link mode and feeds frames,
  * loudness and speech into the SignalStore. saveRecent() hands ClipCutter a
@@ -87,6 +100,7 @@ export class LinkRecorder extends EventEmitter {
   private runNo = 0;
   private runDir = '';
   private segments: Segment[] = [];
+  private runEnds = new Map<number, number>();
   private audStarts = new Map<number, number>();
   private lastAud = -1;
   private pcmRest = Buffer.alloc(0);
@@ -107,6 +121,7 @@ export class LinkRecorder extends EventEmitter {
     // and that must never stop a session from starting or ending.
     try { rmSync(this.opts.workDir, { recursive: true, force: true }); } catch (e) { log.warn(`Could not clear the old recording: ${(e as Error).message}`); }
     this.segments = [];
+    this.runEnds.clear();
     this.runNo = 0;
   }
 
@@ -139,6 +154,7 @@ export class LinkRecorder extends EventEmitter {
     p.on('error', (e) => { this.proc = null; this.emit('state', 'error', `Could not start ffmpeg: ${e.message}`); });
     p.on('close', (code) => {
       this.proc = null;
+      this.runEnds.set(run, this.clock.now());
       this.timer?.clear();
       this.timer = null;
       this.pollFrames(dir, true);
@@ -216,26 +232,49 @@ export class LinkRecorder extends EventEmitter {
 
   /**
    * Joins the recorded segments that cover `from`..now into one MPEG-TS file
-   * (TS files can be joined byte for byte). Returns its path and the clock
-   * time its first frame was recorded.
+   * and returns its path and the clock time its first frame was recorded.
+   * Segments from one ffmpeg run are joined byte for byte. When the stream
+   * reconnected in between, the earlier run is joined on too (with ffmpeg's
+   * concat), so a clip right after a reconnect isn't cut to a few seconds.
+   * The newest run keeps exact times; the earlier part shifts by the gap.
    */
   async saveRecent(from: number): Promise<{ path: string; fileStart: number }> {
-    const segs = this.segments.filter((s) => s.run === this.runNo);
-    if (!segs.length) throw new Error('Nothing has been recorded from the stream yet.');
+    const all = this.segments;
+    if (!all.length) throw new Error('Nothing has been recorded from the stream yet.');
     let i = 0;
-    for (let k = 0; k < segs.length; k++) if (segs[k].openedAt <= from - 1000) i = k;
-    const use = segs.slice(i);
+    for (let k = 0; k < all.length; k++) if (all[k].openedAt <= from - 1000) i = k;
+    const groups: Segment[][] = [];
+    for (const seg of all.slice(i)) {
+      const g = groups[groups.length - 1];
+      if (g && g[0].run === seg.run) g.push(seg); else groups.push([seg]);
+    }
+    const last = groups[groups.length - 1];
     const out = join(this.opts.workDir, `replay_${++this.saveNo}.ts`);
-    const fd = openSync(out, 'w');
+    if (groups.length === 1) {
+      joinBytes(last, out);
+      return { path: out, fileStart: last[0].openedAt };
+    }
+    const parts = groups.map((g, k) => { const part = join(this.opts.workDir, `replay_${this.saveNo}_part${k}.ts`); joinBytes(g, part); return part; });
+    const list = join(this.opts.workDir, `replay_${this.saveNo}.txt`);
+    writeFileSync(list, parts.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n') + '\n');
     try {
-      for (const s of use) {
-        let data: Buffer;
-        try { data = readFileSync(s.path); } catch { continue; }
-        const whole = data.length - (data.length % 188); // keep whole TS packets only
-        writeSync(fd, data, 0, whole);
+      const r = await runProc(this.opts.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-map', '0', '-c', 'copy', '-f', 'mpegts', out], { timeoutMs: 120_000 });
+      if (r.code !== 0) throw new Error(r.stderr.trim().slice(-300));
+      // Earlier runs last from their first segment until that ffmpeg stopped.
+      let before = 0;
+      for (let k = 0; k < groups.length - 1; k++) {
+        const g = groups[k];
+        const endAt = this.runEnds.get(g[0].run) ?? groups[k + 1][0].openedAt;
+        before += Math.max(0, endAt - g[0].openedAt);
       }
-    } finally { closeSync(fd); }
-    return { path: out, fileStart: use[0].openedAt };
+      return { path: out, fileStart: last[0].openedAt - before };
+    } catch (e) {
+      log.warn(`Could not join the recording across a reconnect (${(e as Error).message}); using the part since the reconnect`);
+      joinBytes(last, out);
+      return { path: out, fileStart: last[0].openedAt };
+    } finally {
+      for (const f of [...parts, list]) rmSync(f, { force: true });
+    }
   }
 
   /** Stops ffmpeg and waits for the last speech chunk. Keeps the segments for pending cuts. */

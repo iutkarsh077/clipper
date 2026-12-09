@@ -103,11 +103,11 @@ describe('HighlightJudge responses', () => {
     expect(r.costUsd).toBeCloseTo((9000 * 0.10 + 300 * 0.01 + 120 * 0.50) / 1e6, 9);
   });
 
-  it('keeps Claude\'s times inside the window and the clip 10-60 s long', () => {
+  it('keeps Claude\'s times inside the window and the clip 20-60 s long', () => {
     expect(sanitizeDecision({ ...decision, start_s: -5, end_s: 90 }, 60)).toMatchObject({ start_s: 0, end_s: 60 });
     expect(sanitizeDecision({ ...decision, start_s: 50, end_s: 20 }, 60)).toMatchObject({ start_s: 20, end_s: 50 });
-    expect(sanitizeDecision({ ...decision, start_s: 30, end_s: 33 }, 60)).toMatchObject({ start_s: 26.5, end_s: 36.5 });
-    expect(sanitizeDecision({ ...decision, start_s: 57, end_s: 59 }, 60)).toMatchObject({ start_s: 50, end_s: 60 });
+    expect(sanitizeDecision({ ...decision, start_s: 30, end_s: 33 }, 60)).toMatchObject({ start_s: 21.5, end_s: 41.5 });
+    expect(sanitizeDecision({ ...decision, start_s: 57, end_s: 59 }, 60)).toMatchObject({ start_s: 40, end_s: 60 });
     expect(sanitizeDecision({ ...decision, start_s: 0, end_s: 120 }, 120)).toMatchObject({ start_s: 0, end_s: 60 });
     expect(sanitizeDecision({ ...decision, score: 140.4 }, 60).score).toBe(100);
     expect(sanitizeDecision({ ...decision, title: '   ' }, 60).title).toBe('Highlight');

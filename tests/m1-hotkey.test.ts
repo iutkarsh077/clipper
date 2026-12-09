@@ -77,8 +77,10 @@ describe('M1: session start/stop and the "clip last 60 s" hotkey', () => {
     ]);
     expect(app.server.requests.filter((r) => r.requestType === 'SaveReplayBuffer')).toHaveLength(1);
     expect(secondForLuma(firstFrameLuma(a.path))).toBe(10);
-    expect(secondForLuma(firstFrameLuma(b.path))).toBe(65);
+    // A 15 s request grows evenly to the 20 s minimum: it starts 2.5 s earlier.
+    expect(secondForLuma(firstFrameLuma(b.path))).toBe(62);
     expect(probeDuration(a.path)).toBeCloseTo(20, 0);
+    expect(probeDuration(b.path)).toBeCloseTo(20, 0);
     await app.close();
   });
 

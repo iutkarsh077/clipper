@@ -104,6 +104,7 @@ app.whenReady().then(async () => {
   const snapshot = () => sessions.snapshot({ hasApiKey: secrets.has('anthropicApiKey'), hasGoogleToken: secrets.has('googleRefreshToken'), database: db.kind, databaseDetail: dbProblem });
   sessions.on('status-changed', () => send('status', snapshot()));
   sessions.on('banner', (b) => send('banner', b));
+  sessions.on('moments', (m) => send('moments', m));
   sessions.on('clip', (row: ClipRow) => {
     send('clip:created', { clip: row });
     if (Notification.isSupported()) new Notification({ title: 'Clip saved', body: row.title }).show();
@@ -183,6 +184,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('youtube:disconnect', () => { chatClient?.stop(); chatClient = null; secrets.delete('googleRefreshToken'); });
   ipcMain.handle('mic:list', () => listMicDevices(settings.get().ffmpegPath).catch(() => []));
   ipcMain.handle('status:get', () => snapshot());
+  ipcMain.handle('capture:set', (_e, on: boolean) => sessions.setCapture(on === true));
+  ipcMain.handle('moments:list', () => sessions.moments);
   ipcMain.handle('clip:now', async () => { const r = await clipNow(); return r.ok ? { ok: true } : r; });
   ipcMain.handle('clips:list', (_e, sessionId?: string) => db.listClips(sessionId || undefined));
   ipcMain.handle('sessions:list', () => db.listSessions());

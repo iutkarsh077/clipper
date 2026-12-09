@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
-import type { AppSettings, Candidate, ClipRow, StatusSnapshot } from '@shared/types';
+import type { AppSettings, Candidate, ClipRow, Moment, StatusSnapshot } from '@shared/types';
+import { CLIP_MAX_S, CLIP_MIN_S } from '../clips/ClipCutter';
 import type { Clock } from '../core/clock';
 import { newId } from '../core/ids';
 import { log } from '../core/log';
@@ -61,6 +62,10 @@ export class SessionManager extends EventEmitter {
    * every few seconds, so give it time to arrive.
    */
   linkLagMs = 8_000;
+  /** The last moments the trigger picked, newest first (the Live page shows them). */
+  moments: Moment[] = [];
+  /** Link mode: false after Stop, until Start. */
+  private captureOn = true;
 
   constructor(private d: SessionDeps) {
     super();
@@ -74,13 +79,14 @@ export class SessionManager extends EventEmitter {
       if (s === 'connected') void this.onObsConnected();
       this.pushStatus();
     });
+    d.trigger.on('queued', (c: Candidate) => this.moment(c.id, { at: c.createdAt, trigger: c.kind === 'sweep' ? 'regular check' : c.reason, state: 'waiting', note: 'Waiting for the seconds after it before asking Claude.' }));
     d.trigger.on('candidate', (c: Candidate) => this.enqueueJudge(c));
     d.cutter.on('clip', (row: ClipRow) => this.emit('clip', row));
     d.mic.on('state', (s: 'running' | 'error' | 'off', detail?: string) => { this.status.mic = s; this.status.micDetail = detail; this.pushStatus(); });
     const link = d.link;
     if (link) {
       link.on('live', () => {
-        if (this.mode() === 'link' && !this.streaming) {
+        if (this.mode() === 'link' && !this.streaming && this.captureOn) {
           this.startSession().catch((e) => this.banner('error', `Could not start the session: ${(e as Error).message}`));
         }
       });
@@ -106,13 +112,41 @@ export class SessionManager extends EventEmitter {
     if (!link) return;
     if (this.mode() === 'link') {
       if (this.streaming && this.sessionMode === 'obs') await this.stopSession();
-      link.watch();
+      if (this.captureOn) link.watch();
     } else {
       link.unwatch();
       if (this.streaming && this.sessionMode === 'link') await this.stopSession();
       if (this.d.obs.getState() === 'connected') await this.onObsConnected();
     }
     this.pushStatus();
+  }
+
+  /**
+   * Link mode's Start/Stop button. Stop ends the recording (clips already
+   * asked for still finish) and stops checking the link; Start checks the
+   * link again and records as soon as it is live.
+   */
+  async setCapture(on: boolean) {
+    const link = this.d.link;
+    this.captureOn = on;
+    if (!link || this.mode() !== 'link') { this.pushStatus(); return; }
+    if (on) {
+      link.watch();
+    } else {
+      link.unwatch();
+      if (this.streaming && this.sessionMode === 'link') await this.stopSession();
+      link.unwatch('Stopped. Press Start to record again.');
+    }
+    this.pushStatus();
+  }
+
+  /** Adds or updates one moment on the Live page. */
+  private moment(id: string, patch: Partial<Moment>) {
+    const i = this.moments.findIndex((m) => m.id === id);
+    if (i >= 0) this.moments[i] = { ...this.moments[i], ...patch };
+    else this.moments.unshift({ id, at: this.d.clock.now(), trigger: '', state: 'waiting', ...patch });
+    if (this.moments.length > 30) this.moments.length = 30;
+    this.emit('moments', this.moments);
   }
 
   /** Called on every (re)connect: pick up a stream that is already live. */
@@ -261,9 +295,10 @@ export class SessionManager extends EventEmitter {
     const now = this.d.clock.now();
     if (this.mode() === 'link' && !this.d.link?.isCapturing) throw new Error("Nothing is being recorded: the YouTube link isn't live right now.");
     const sessionId = this.sessionId ?? await this.manualSessionId(now);
+    const secs = Math.min(CLIP_MAX_S, Math.max(CLIP_MIN_S, s.manualClipSeconds || CLIP_MAX_S));
     const row = await this.d.cutter.cut({
       sessionId, candidateId: null,
-      clipStart: now - s.manualClipSeconds * 1000, clipEnd: now,
+      clipStart: now - secs * 1000, clipEnd: now,
       title: 'Manual clip', category: 'manual', score: null,
     });
     this.record({ type: 'manual-clip', ts: now });
@@ -300,21 +335,26 @@ export class SessionManager extends EventEmitter {
     const s = this.d.settings();
     this.record({ type: 'candidate', ts: c.createdAt, data: c });
     await this.save(this.d.db.insertCandidate({ id: c.id, session_id: c.sessionId, window_start: c.windowStart, window_end: c.windowEnd, reason: c.reason, decision_json: null, input_tokens: null, output_tokens: null, cost_usd: null, created_at: c.createdAt }));
+    if (!this.moments.some((m) => m.id === c.id)) this.moment(c.id, { at: c.createdAt, trigger: c.kind === 'sweep' ? 'regular check' : c.reason });
     const judge = this.d.judge();
-    if (!s.autoClip || !judge) return;
+    if (!s.autoClip) { this.moment(c.id, { state: 'skipped', note: 'Auto-clip is off in Setup, so Claude was not asked.' }); return; }
+    if (!judge) { this.moment(c.id, { state: 'skipped', note: 'No Claude API key saved in Setup, so Claude was not asked.' }); return; }
     if (this.judgePaused) {
       if (this.judgePaused.until && this.d.clock.now() >= this.judgePaused.until) this.judgePaused = null;
-      else return;
+      else { this.moment(c.id, { state: 'skipped', note: `Claude is paused: ${this.judgePaused.reason}` }); return; }
     }
     if (s.spendCapUsd > 0 && this.sessionCost >= s.spendCapUsd) {
       this.pauseJudge(`Spend cap of $${s.spendCapUsd.toFixed(2)} reached for this stream. Manual clips still work.`, null);
+      this.moment(c.id, { state: 'skipped', note: `The $${s.spendCapUsd.toFixed(2)} spend limit for this stream was reached.` });
       return;
     }
+    this.moment(c.id, { state: 'asking', note: 'Asking Claude…' });
     let res;
     try {
       res = await judge.judge(c, s.model);
     } catch (e) {
       const err = e as JudgeError;
+      this.moment(c.id, { state: 'failed', note: err.message });
       // Rate limits and outages clear on their own; a bad key or empty balance needs you.
       // Any other error (e.g. a request Claude rejects) skips just this window.
       if (err.kind === 'rate') this.pauseJudge(err.message, this.d.clock.now() + 60_000);
@@ -330,16 +370,23 @@ export class SessionManager extends EventEmitter {
     this.record({ type: 'decision', ts: this.d.clock.now(), data: { candidateId: c.id, ...res.decision, costUsd: res.costUsd } });
     this.pushStatus();
     const dec = res.decision;
-    if (dec.is_highlight && dec.score >= s.scoreThreshold) {
+    log.info(`Claude scored ${dec.score} (needs ${s.scoreThreshold}): ${dec.reason}`);
+    // Your "Claude score needed" setting decides; Claude's own yes/no doesn't block a cut.
+    if (dec.score >= s.scoreThreshold) {
+      this.moment(c.id, { state: 'asking', score: dec.score, title: dec.title, note: `Cutting: ${dec.reason}` });
       try {
-        await this.d.cutter.cut({
+        const row = await this.d.cutter.cut({
           sessionId: c.sessionId, candidateId: c.id,
           clipStart: c.windowStart + dec.start_s * 1000, clipEnd: c.windowStart + dec.end_s * 1000,
-          title: dec.title, category: dec.category, score: dec.score,
+          title: dec.title || 'Highlight', category: dec.category, score: dec.score,
         });
+        this.moment(c.id, { state: 'cut', note: dec.reason, clipSeconds: Math.round((row.end_ts - row.start_ts) / 1000) });
       } catch (e) {
+        this.moment(c.id, { state: 'failed', note: `Could not cut it: ${(e as Error).message}` });
         this.banner('warn', `A highlight was found but could not be cut: ${(e as Error).message}`);
       }
+    } else {
+      this.moment(c.id, { state: 'not-cut', score: dec.score, title: dec.title, note: `${dec.reason} (score ${dec.score}, you need ${s.scoreThreshold})` });
     }
   }
 
@@ -419,6 +466,7 @@ export class SessionManager extends EventEmitter {
         : undefined,
       database: extra.database ?? 'memory',
       databaseDetail: extra.databaseDetail,
+      captureOn: this.captureOn,
     };
   }
 

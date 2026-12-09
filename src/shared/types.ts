@@ -125,7 +125,25 @@ export interface StatusSnapshot {
   source: 'obs' | 'link';
   link?: { state: 'off' | 'checking' | 'waiting' | 'recording' | 'reconnecting' | 'error'; detail?: string; title?: string };
   database: 'mongo' | 'memory';  // 'memory' = MongoDB not reachable, list resets on close
+  /** Link mode: false after Stop was pressed, until Start. */
+  captureOn: boolean;
   databaseDetail?: string;
+}
+
+/** One moment the trigger picked, and what became of it (shown on the Live page). */
+export interface Moment {
+  id: string;
+  /** When the trigger fired, clock ms. */
+  at: number;
+  /** What made the trigger fire, e.g. "chat x3.1, mic +9 dB", or "regular check". */
+  trigger: string;
+  state: 'waiting' | 'asking' | 'cut' | 'not-cut' | 'skipped' | 'failed';
+  /** Claude's score, 0 to 100. */
+  score?: number;
+  title?: string;
+  /** Claude's reason, or why the moment was skipped or failed. */
+  note?: string;
+  clipSeconds?: number;
 }
 
 export interface ClipCreatedEvent {
@@ -159,7 +177,11 @@ export interface ClipperApi {
   saveDatabase(url: string): Promise<{ ok: boolean; error?: string }>;
   databaseInfo(): Promise<{ saved: boolean; shown: string }>;
   checkTools(): Promise<{ ffmpegPath: boolean; ffprobePath: boolean; ytDlpPath: boolean; whisperPath: boolean; whisperModelPath: boolean }>;
+  /** Link mode: Stop ends the recording and stops checking the link; Start checks it again. */
+  setCapture(on: boolean): Promise<void>;
+  listMoments(): Promise<Moment[]>;
   on(channel: 'status', cb: (s: StatusSnapshot) => void): () => void;
+  on(channel: 'moments', cb: (m: Moment[]) => void): () => void;
   on(channel: 'signal', cb: (t: SignalTick) => void): () => void;
   on(channel: 'clip:created', cb: (e: ClipCreatedEvent) => void): () => void;
   on(channel: 'banner', cb: (msg: { level: 'info' | 'warn' | 'error'; text: string }) => void): () => void;

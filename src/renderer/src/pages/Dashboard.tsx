@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react';
-import type { AppSettings, ClipRow, ModelInfo, SignalTick, StatusSnapshot } from '@shared/types';
+import type { AppSettings, ClipRow, ModelInfo, Moment, SignalTick, StatusSnapshot } from '@shared/types';
 import { api, fileUrl, fmtTime, fmtUsd } from '../lib';
 import { SignalChart } from '../components/SignalChart';
+
+const MOMENT_STATE: Record<Moment['state'], { label: string; color: string }> = {
+  waiting: { label: 'Waiting', color: 'var(--muted)' },
+  asking: { label: 'Asking Claude', color: 'var(--warn)' },
+  cut: { label: 'Clipped', color: 'var(--ok)' },
+  'not-cut': { label: 'Not clipped', color: 'var(--muted)' },
+  skipped: { label: 'Skipped', color: 'var(--warn)' },
+  failed: { label: 'Failed', color: 'var(--bad)' },
+};
 
 function Pill({ state, label, detail }: { state: 'ok' | 'warn' | 'bad' | 'off'; label: string; detail?: string }) {
   return <span className="pill" title={detail}><span className={`dot ${state === 'off' ? '' : state}`} />{label}</span>;
@@ -13,6 +22,8 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [clipping, setClipping] = useState(false);
+  const [moments, setMoments] = useState<Moment[]>([]);
+  const [switching, setSwitching] = useState(false);
 
   useEffect(() => {
     void api.getSettings().then(setSettings);
@@ -20,7 +31,9 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
     void api.listClips().then((c) => setClips(c.slice(0, 8)));
     const off1 = api.on('signal', (t) => setTicks((x) => [...x.slice(-299), t]));
     const off2 = api.on('clip:created', ({ clip }) => setClips((x) => [clip, ...x].slice(0, 8)));
-    return () => { off1(); off2(); };
+    void api.listMoments().then(setMoments);
+    const off3 = api.on('moments', (m) => setMoments([...m]));
+    return () => { off1(); off2(); off3(); };
   }, []);
 
   if (!status || !settings) return <p className="muted">Loading…</p>;
@@ -35,6 +48,11 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
     setClipping(true);
     await api.clipNow();
     setClipping(false);
+  };
+
+  const toggleCapture = async () => {
+    setSwitching(true);
+    try { await api.setCapture(!status.captureOn); } finally { setSwitching(false); }
   };
 
   const setModel = async (model: AppSettings['model']) => setSettings(await api.saveSettings({ model }));
@@ -59,12 +77,19 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
             {status.source === 'obs' && <Pill state={mic} label={`Mic: ${status.mic}`} detail={status.micDetail} />}
             <Pill state={judge} label={`Auto-clip: ${status.judge}`} detail={status.judgeDetail} />
           </div>
+          <div className="row">
+          {status.source === 'link' && (
+            <button onClick={toggleCapture} disabled={switching}>
+              {switching ? (status.captureOn ? 'Stopping…' : 'Starting…') : status.captureOn ? 'Stop recording' : 'Start recording'}
+            </button>
+          )}
           <button className="primary" onClick={clipNow} disabled={clipping || (status.source === 'link' ? status.link?.state !== 'recording' : status.obs !== 'connected')}>
-            {clipping ? 'Cutting…' : `Clip last ${settings.manualClipSeconds} s`}
+            {clipping ? 'Cutting…' : `Clip last ${Math.min(60, Math.max(20, settings.manualClipSeconds))} s`}
           </button>
+          </div>
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>
-          Hotkey <span className="kbd">{settings.hotkey.replace("CommandOrControl", "Ctrl")}</span> clips the last {settings.manualClipSeconds} s from anywhere. <span className="kbd">Ctrl+Shift+M</span> marks a moment for tuning.
+          Hotkey <span className="kbd">{settings.hotkey.replace("CommandOrControl", "Ctrl")}</span> clips the last {Math.min(60, Math.max(20, settings.manualClipSeconds))} s from anywhere. <span className="kbd">Ctrl+Shift+M</span> marks a moment for tuning.
           {status.source === 'obs' && status.obs !== 'connected' && <> <a href="#" onClick={onOpenSetup}>Connect OBS in Setup.</a></>}
           {status.source === 'link' && status.link?.state !== 'recording' && <> {status.link?.detail ?? ''} <a href="#" onClick={onOpenSetup}>Link settings</a></>}
         </p>
@@ -100,6 +125,28 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
       <div className="card">
         <h2>Live signals (last 5 minutes)</h2>
         <SignalChart ticks={ticks} threshold={settings.triggerThreshold} />
+      </div>
+
+      <div className="card">
+        <h2>Moments the trigger picked</h2>
+        <p className="muted" style={{ marginTop: 0 }}>When the blue line passes the red one, Clipper waits about 20 s for the rest of the moment, then asks Claude. A moment is clipped when Claude's score reaches {settings.scoreThreshold}.</p>
+        {!moments.length && <p className="muted">None yet.</p>}
+        {moments.length > 0 && (
+          <table className="moments">
+            <thead><tr><th>Time</th><th>Why</th><th>Result</th><th>Score</th><th>Claude says</th></tr></thead>
+            <tbody>
+              {moments.slice(0, 12).map((m) => (
+                <tr key={m.id}>
+                  <td>{fmtTime(m.at)}</td>
+                  <td>{m.trigger}</td>
+                  <td style={{ color: MOMENT_STATE[m.state].color, whiteSpace: 'nowrap' }}>{MOMENT_STATE[m.state].label}{m.clipSeconds ? ` (${m.clipSeconds} s)` : ''}</td>
+                  <td>{m.score ?? ''}</td>
+                  <td>{m.title ? <b>{m.title}. </b> : null}{m.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
 
       <div className="card">

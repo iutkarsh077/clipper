@@ -26,6 +26,8 @@ const api: ClipperApi = {
   saveDatabase: (url) => ipcRenderer.invoke('db:save', url),
   databaseInfo: () => ipcRenderer.invoke('db:info'),
   checkTools: () => ipcRenderer.invoke('tools:check'),
+  setCapture: (on) => ipcRenderer.invoke('capture:set', on),
+  listMoments: () => ipcRenderer.invoke('moments:list'),
   on: ((channel: string, cb: (payload: unknown) => void) => {
     const fn = (_e: unknown, payload: unknown) => cb(payload);
     ipcRenderer.on(channel, fn);

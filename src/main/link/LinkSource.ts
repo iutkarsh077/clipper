@@ -91,10 +91,10 @@ export class LinkSource extends EventEmitter {
     void this.checkOnce();
   }
 
-  unwatch() {
+  unwatch(detail?: string) {
     this.pollTimer?.clear();
     this.pollTimer = null;
-    if (!this.capturing) this.set('off', undefined);
+    if (!this.capturing) this.set('off', detail);
   }
 
   async checkOnce(): Promise<LiveCheck | null> {

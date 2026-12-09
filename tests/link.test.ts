@@ -15,7 +15,7 @@ import type { HighlightJudge } from '../src/main/ai/HighlightJudge';
 import type { AppSettings, Candidate, Decision } from '../src/shared/types';
 import { liveUrlFor, parseResolveOutput, buildResolveArgs, jsRuntimeArgs, describeFormats, buildFormatListArgs } from '../src/main/link/resolve';
 import { parseLiveChatLine, LiveChatReader, ChatTiming } from '../src/main/link/LiveChatReader';
-import { blockPeaks, buildLinkRecorderArgs, hlsInputArgs, parseOpened } from '../src/main/link/LinkRecorder';
+import { blockPeaks, buildLinkRecorderArgs, hlsInputArgs, parseOpened, LinkRecorder } from '../src/main/link/LinkRecorder';
 import { LinkSource } from '../src/main/link/LinkSource';
 import type { LiveCheck } from '../src/main/link/resolve';
 import { connectedPair, waitFor } from './helpers/harness';
@@ -283,9 +283,10 @@ describe('link mode end to end (real ffmpeg, real time)', () => {
     expect(clips).toHaveLength(1);
     const clip = clips[0];
     expect(clip.title).toBe('Loud moment');
-    expect(clip.end_ts - clip.start_ts).toBe(9_000);
-    expect(probeDuration(clip.path)).toBeGreaterThan(8.8);
-    expect(probeDuration(clip.path)).toBeLessThan(9.3);
+    // Claude asked for 9 s; every clip is at least 20 s, so it grows around the same middle.
+    expect(clip.end_ts - clip.start_ts).toBe(20_000);
+    expect(probeDuration(clip.path)).toBeGreaterThan(19.8);
+    expect(probeDuration(clip.path)).toBeLessThan(20.3);
     expect(await db.getSession(sid)).toMatchObject({ youtube_broadcast_id: 'abcdefghijk' });
 
     // Audio and video line up: the burst starts at second 10 of the video, so
@@ -297,7 +298,7 @@ describe('link mode end to end (real ffmpeg, real time)', () => {
     // The thumbnail comes from the middle of the clip, not its first second.
     expect(clip.thumb_path).toBeTruthy();
     const thumbY = firstFrameLuma(clip.thumb_path!);
-    const thumbSecond = Math.min(Math.abs(secondForLuma(thumbY) - expectedSecond - 4.5), Math.abs(thumbY * 219 / 255 / 2 - expectedSecond - 4.5));
+    const thumbSecond = Math.min(Math.abs(secondForLuma(thumbY) - expectedSecond - 9), Math.abs(thumbY * 219 / 255 / 2 - expectedSecond - 9));
     expect(thumbSecond).toBeLessThanOrEqual(1.5);
 
     // Frames reached the store for Claude, and the rolling recording is gone.
@@ -330,7 +331,7 @@ function shortLive(dir: string): string {
 }
 
 describe('link mode: chat, signals and switching streams', () => {
-  async function rig(workDir?: string) {
+  async function rig(workDir?: string, judgeFor?: () => HighlightJudge | null) {
     const dir = tempDir();
     const fixture = shortLive(dir);
     const fake = fakeChatYtDlp(dir);
@@ -349,7 +350,7 @@ describe('link mode: chat, signals and switching streams', () => {
     const check = async (_p: string, l: string): Promise<LiveCheck> => ({ live: true, videoId: l.endsWith('@first') ? 'firstvideo1' : 'secondvide2', title: l, hlsUrl: fixture });
     const linkOpts = () => ({ link: settings.youtubeLink, ytDlpPath: fake, ffmpegPath: 'ffmpeg', whisperPath: 'whisper-cli', whisperModelPath: '', workDir: workDir ?? join(dir, 'link') });
     const link = new LinkSource(store, clock, linkOpts(), { check, pollMs: 60_000, retryMs: 100 });
-    const sessions = new SessionManager({ obs: pair.obs, clock, store, trigger, frames, levels: meter, mic, cutter, db, settings: () => settings, chat: () => null, judge: () => null, link });
+    const sessions = new SessionManager({ obs: pair.obs, clock, store, trigger, frames, levels: meter, mic, cutter, db, settings: () => settings, chat: () => null, judge: judgeFor ?? (() => null), link });
     sessions.linkLagMs = 0;
     const banners: string[] = [];
     sessions.on('banner', (b: { text: string }) => banners.push(b.text));
@@ -486,4 +487,105 @@ describe('link mode: chat that arrives late, or with the PC clock off', () => {
     expect(reader.messagesSeen).toBe(2);
     await reader.stop();
   });
+});
+
+describe('link mode: Start/Stop, moments on the Live page, and clip length', () => {
+  async function rig(judge: HighlightJudge | null) {
+    const dir = tempDir();
+    const fixture = shortLive(dir);
+    const pair = await connectedPair();
+    const clock = systemClock;
+    const settings: AppSettings = { ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), recordSignals: false, sourceMode: 'link', youtubeLink: 'https://www.youtube.com/@first', triggerThreshold: 0, scoreThreshold: 40, spendCapUsd: 0 };
+    const db = memoryStore();
+    const store = new SignalStore(clock);
+    const trigger = new TriggerEngine(store, clock, { threshold: 0, sweeps: false });
+    const frames = new FrameSampler(pair.obs, store, clock);
+    const meter = new LevelMeter(pair.obs, store, clock, { mic: 'Mic/Aux', desktop: 'Desktop Audio' });
+    const mic = new MicTranscriber(store, clock, { ffmpegPath: 'ffmpeg', whisperPath: 'whisper-cli', whisperModelPath: '', micDevice: '', tempDir: join(dir, 'tmp') });
+    const cutter = new ClipCutter(pair.obs, clock, { ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe', clipsDir: settings.clipsDir, deleteReplayAfterCut: true }, (row) => db.insertClip(row));
+    const check = async (): Promise<LiveCheck> => ({ live: true, videoId: 'firstvideo1', title: 'Test stream', hlsUrl: fixture });
+    const link = new LinkSource(store, clock, { link: settings.youtubeLink, ytDlpPath: 'yt-dlp', ffmpegPath: 'ffmpeg', whisperPath: 'whisper-cli', whisperModelPath: '', workDir: join(dir, 'link') },
+      { check, inputArgs: (url) => ['-re', '-i', url], chat: false, pollMs: 60_000, retryMs: 100 });
+    const sessions = new SessionManager({ obs: pair.obs, clock, store, trigger, frames, levels: meter, mic, cutter, db, settings: () => settings, chat: () => null, judge: () => judge, link });
+    sessions.linkLagMs = 0;
+    const close = async () => { link.unwatch(); await sessions.stopSession(); await pair.close(); };
+    // Fire once: threshold 0 makes the first tick a moment, then nothing more (later ones would merge into it).
+    trigger.on('queued', () => { trigger.opts.threshold = 2; });
+    return { link, sessions, db, close, status: () => sessions.snapshot({ hasApiKey: !!judge, hasGoogleToken: false }) };
+  }
+
+  it('a moment Claude scores at your setting is clipped even if Claude calls it no highlight, and it shows why', async () => {
+    const decision: Decision = { is_highlight: false, score: 50, start_s: 40, end_s: 44, category: 'other', title: 'Close call', reason: 'Not much happens at 40 s.' };
+    const judge = { judge: async () => ({ decision, refused: false, usage: { input_tokens: 1, output_tokens: 1 }, costUsd: 0.001, model: 'm' }) } as unknown as HighlightJudge;
+    const r = await rig(judge);
+    await r.sessions.applyMode();
+    await waitFor(() => r.link.state === 'recording', 10_000);
+    await waitFor(() => r.sessions.moments.length > 0, 10_000);
+    expect(r.sessions.moments[0].state).toBe('waiting');
+    await waitFor(() => r.sessions.moments.some((m) => m.state === 'cut'), 40_000);
+    const m = r.sessions.moments.find((x) => x.state === 'cut')!;
+    expect(m).toMatchObject({ score: 50, title: 'Close call', note: 'Not much happens at 40 s.' });
+    expect(m.clipSeconds).toBeGreaterThanOrEqual(20);
+    const clips = await r.db.listClips(r.sessions.sessionId!);
+    expect(probeDuration(clips[0].path)).toBeGreaterThan(19.5);
+    await r.close();
+  }, 60_000);
+
+  it('Stop ends the recording and stops checking; Start records again', async () => {
+    const r = await rig(null);
+    await r.sessions.applyMode();
+    await waitFor(() => r.link.state === 'recording', 10_000);
+    expect(r.status().captureOn).toBe(true);
+    await r.sessions.setCapture(false);
+    expect(r.sessions.sessionId).toBeNull();
+    expect(r.link.state).toBe('off');
+    expect(r.link.detail).toMatch(/Stopped/);
+    expect(r.status().captureOn).toBe(false);
+    await r.sessions.applyMode(); // saving settings while stopped doesn't start it again
+    await new Promise((res) => setTimeout(res, 500));
+    expect(r.link.state).toBe('off');
+    await r.sessions.setCapture(true);
+    await waitFor(() => r.link.state === 'recording' && r.sessions.sessionId !== null, 10_000);
+    await r.close();
+  }, 40_000);
+
+  it('a moment with no Claude key says so instead of vanishing', async () => {
+    const r = await rig(null);
+    await r.sessions.applyMode();
+    await waitFor(() => r.sessions.moments.some((m) => m.state === 'skipped'), 40_000);
+    expect(r.sessions.moments.find((m) => m.state === 'skipped')!.note).toMatch(/No Claude API key/);
+    await r.close();
+  }, 60_000);
+});
+
+describe('link mode: a clip right after a reconnect', () => {
+  it('joins the recording from before the reconnect, so the clip is full length', async () => {
+    const dir = tempDir();
+    const work = join(dir, 'video');
+    mkdirSync(work, { recursive: true });
+    // Two ffmpeg runs, each starting its timestamps from zero, like a reconnect does.
+    const segs: { n: number; path: string; openedAt: number; run: number }[] = [];
+    const T = Date.now() - 60_000;
+    for (const [run, from] of [[1, 0], [2, 30]] as const) {
+      for (let k = 0; k < 2; k++) {
+        const path = join(work, `r${run}_seg${k}.ts`);
+        execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=size=160x120:rate=25:d=10`, '-f', 'lavfi', '-i', 'sine=d=10',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25', '-c:a', 'aac', '-shortest', '-output_ts_offset', String(k * 10), '-f', 'mpegts', path]);
+        segs.push({ n: k, path, openedAt: T + (from + k * 10) * 1000, run });
+      }
+    }
+    const rec = new LinkRecorder(new SignalStore(systemClock), systemClock, { ffmpegPath: 'ffmpeg', whisperPath: '', whisperModelPath: '', workDir: work });
+    const inner = rec as unknown as { segments: typeof segs; runNo: number; runEnds: Map<number, number> };
+    inner.segments = segs;
+    inner.runNo = 2;
+    inner.runEnds.set(1, T + 20_000); // run 1 recorded 20 s, then a 10 s gap
+    const saved = await rec.saveRecent(T + 5_000);
+    expect(probeDuration(saved.path)).toBeGreaterThan(39);
+    // The newest run keeps its own time: it started at T + 30 s, after 20 s of the earlier run.
+    expect(saved.fileStart).toBe(T + 30_000 - 20_000);
+    // Only the newest run asked for: no join needed.
+    const recent = await rec.saveRecent(T + 45_000);
+    expect(recent.fileStart).toBe(T + 40_000);
+    expect(probeDuration(recent.path)).toBeGreaterThan(9);
+  }, 30_000);
 });

@@ -50,6 +50,26 @@ export function planCut(fileEnd: number, durationS: number, clipStart: number, c
   };
 }
 
+/** Every clip, manual or automatic, is this long. */
+export const CLIP_MIN_S = 20;
+export const CLIP_MAX_S = 60;
+
+/**
+ * Makes a clip request 20 to 60 s long and slides it inside what is
+ * recorded, so a moment right at the end (or start) of the recording still
+ * gets a full-length clip. A shorter request grows evenly around its middle;
+ * a longer one keeps its middle too.
+ */
+export function fitClip(fileStart: number, fileEnd: number, clipStart: number, clipEnd: number, minS = CLIP_MIN_S, maxS = CLIP_MAX_S): { start: number; end: number } {
+  const len = Math.min(maxS * 1000, Math.max(minS * 1000, clipEnd - clipStart));
+  const mid = (clipStart + clipEnd) / 2;
+  let start = mid - len / 2;
+  let end = start + len;
+  if (end > fileEnd) { end = fileEnd; start = end - len; }
+  if (start < fileStart) { start = fileStart; end = Math.min(fileEnd, start + len); }
+  return { start, end };
+}
+
 /** ffmpeg arguments for a frame-exact re-encoded cut (design §2 step 10.4). */
 export function buildCutArgs(input: string, plan: Pick<CutPlan, 'ss' | 't'>, output: string): string[] {
   return [
@@ -164,10 +184,9 @@ export class ClipCutter extends EventEmitter {
     let saved: { path: string; fileEnd: number; durationS: number };
     try {
       if (this.saver) {
-        const from = Math.min(...batch.map((p) => p.req.clipStart));
-        const r = await this.saver(from);
-        const durationS = await this.probeDuration(r.path);
-        saved = { path: r.path, fileEnd: r.fileStart + durationS * 1000, durationS };
+        // Ask for 20 s before the earliest start, so a short or late request can still be slid to full length.
+        const from = Math.min(...batch.map((p) => p.req.clipStart)) - CLIP_MIN_S * 1000;
+        saved = await this.saveEnough(from);
       } else saved = await this.saveReplay();
     } catch (e) {
       for (const p of batch) p.reject(e as Error);
@@ -183,6 +202,23 @@ export class ClipCutter extends EventEmitter {
     }
     if ((this.opts.deleteReplayAfterCut || this.saver) && !this.queue.length) {
       try { rmSync(saved.path, { force: true }); } catch (e) { log.warn(`Could not delete replay ${saved.path}: ${e}`); }
+    }
+  }
+
+  /**
+   * Link mode: gets the recent recording, and when less than a full clip
+   * has been recorded yet (the recording just started or reconnected),
+   * waits for the rest before cutting.
+   */
+  private async saveEnough(from: number): Promise<{ path: string; fileEnd: number; durationS: number }> {
+    const needS = CLIP_MIN_S + 1;
+    for (let attempt = 0; ; attempt++) {
+      const r = await this.saver!(from);
+      const durationS = await this.probeDuration(r.path);
+      if (durationS >= needS || attempt >= 2) return { path: r.path, fileEnd: r.fileStart + durationS * 1000, durationS };
+      log.info(`Only ${durationS.toFixed(1)} s recorded so far; waiting for ${needS} s before cutting`);
+      try { rmSync(r.path, { force: true }); } catch { /* removed later */ }
+      await new Promise((res) => setTimeout(res, Math.ceil(needS - durationS + 1) * 1000));
     }
   }
 
@@ -233,9 +269,13 @@ export class ClipCutter extends EventEmitter {
   }
 
   private async cutOne(req: ClipRequest, saved: { path: string; fileEnd: number; durationS: number }): Promise<ClipRow> {
-    const plan = planCut(saved.fileEnd, saved.durationS, req.clipStart, req.clipEnd);
+    // The full-length clip around the moment has to reach into the file; only then is it slid inside.
+    const wanted = fitClip(-Infinity, Infinity, req.clipStart, req.clipEnd);
+    const inFile = planCut(saved.fileEnd, saved.durationS, wanted.start, wanted.end);
+    const fit = fitClip(saved.fileEnd - saved.durationS * 1000, saved.fileEnd, req.clipStart, req.clipEnd);
+    const plan = inFile && planCut(saved.fileEnd, saved.durationS, fit.start, fit.end);
     if (!plan) throw new Error(this.saver ? 'That moment is no longer in the recording (it keeps the last 6 minutes).' : 'The moment is no longer in the Replay Buffer. Raise Maximum Replay Time in OBS.');
-    if (plan.truncated) log.warn(`Clip "${req.title}" trimmed to fit the replay file`);
+    if (plan.t < CLIP_MIN_S - 0.5) log.warn(`Clip "${req.title}" is ${plan.t.toFixed(1)} s: only that much was recorded`);
     const dir = join(this.opts.clipsDir, req.sessionId);
     mkdirSync(dir, { recursive: true });
     let base = clipBaseName(plan.start, req.title);

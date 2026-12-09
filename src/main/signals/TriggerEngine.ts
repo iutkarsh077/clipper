@@ -182,10 +182,10 @@ export class TriggerEngine extends EventEmitter {
     if (score >= this.opts.threshold && now - this.lastTriggerAt > TRIGGER_COOLDOWN_MS) {
       this.lastTriggerAt = now;
       this.lastActivityAt = now;
-      this.queue.add({ id: newId(), sessionId: this.sessionId, kind: 'trigger', reason: describe(m, this.store, now), windowStart: now - WINDOW_BEFORE_MS, windowEnd: now + WINDOW_AFTER_MS, createdAt: now });
+      this.emit('queued', this.queue.add({ id: newId(), sessionId: this.sessionId, kind: 'trigger', reason: describe(m, this.store, now), windowStart: now - WINDOW_BEFORE_MS, windowEnd: now + WINDOW_AFTER_MS, createdAt: now }));
     } else if (this.opts.sweeps && now - this.lastActivityAt > SWEEP_EVERY_MS) {
       this.lastActivityAt = now;
-      this.queue.add({ id: newId(), sessionId: this.sessionId, kind: 'sweep', reason: 'sweep', windowStart: now - SWEEP_EVERY_MS, windowEnd: now, createdAt: now });
+      this.emit('queued', this.queue.add({ id: newId(), sessionId: this.sessionId, kind: 'sweep', reason: 'sweep', windowStart: now - SWEEP_EVERY_MS, windowEnd: now, createdAt: now }));
     }
 
     for (const c of this.queue.takeReady(wallNow)) this.emit('candidate', c);

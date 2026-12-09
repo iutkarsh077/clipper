@@ -1,5 +1,24 @@
 import { describe, it, expect } from 'vitest';
-import { planCut, buildCutArgs, buildThumbArgs, slugify, clipBaseName, MIN_CLIP_SECONDS } from '../src/main/clips/ClipCutter';
+import { planCut, buildCutArgs, buildThumbArgs, slugify, clipBaseName, MIN_CLIP_SECONDS, fitClip } from '../src/main/clips/ClipCutter';
+
+describe('every clip is 20 to 60 s', () => {
+  const T = 1_765_000_000_000;
+  const file = [T - 300_000, T] as const;
+  it('grows a short request evenly to 20 s', () => {
+    expect(fitClip(...file, T - 40_000, T - 36_000)).toEqual({ start: T - 48_000, end: T - 28_000 });
+  });
+  it('shrinks a long request to 60 s around its middle', () => {
+    expect(fitClip(...file, T - 200_000, T - 100_000)).toEqual({ start: T - 180_000, end: T - 120_000 });
+  });
+  it('slides a clip at the very end (or start) of the recording back inside it', () => {
+    expect(fitClip(...file, T - 4_000, T + 2_000)).toEqual({ start: T - 20_000, end: T });
+    expect(fitClip(...file, T - 301_000, T - 299_000)).toEqual({ start: T - 300_000, end: T - 280_000 });
+  });
+  it('keeps a 60 s manual clip as it is, and gives what there is when less is recorded', () => {
+    expect(fitClip(...file, T - 60_000, T)).toEqual({ start: T - 60_000, end: T });
+    expect(fitClip(T - 12_000, T, T - 60_000, T)).toEqual({ start: T - 12_000, end: T });
+  });
+});
 
 describe('ClipCutter offset maths', () => {
   const T = 1_765_000_000_000;
