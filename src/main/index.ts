@@ -98,7 +98,7 @@ app.whenReady().then(() => {
     obs.configure({ host: s.obsHost, port: s.obsPort });
     cutter.configure({ ffmpegPath: s.ffmpegPath, ffprobePath: s.ffprobePath, clipsDir: s.clipsDir });
     mic.opts = micOpts();
-    trigger.opts.threshold = s.triggerThreshold;
+    trigger.opts = { ...trigger.opts, threshold: s.triggerThreshold };
     registerHotkeys(s);
   };
 

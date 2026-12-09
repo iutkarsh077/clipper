@@ -93,6 +93,13 @@ export class CandidateQueue {
 export interface TriggerEngineOptions {
   threshold: number;        // default 0.6
   sweeps: boolean;          // create sweep candidates (off when auto-clip is off)
+  /**
+   * How far behind real time to score. Chat is stamped back by the stream
+   * latency, so chat about a moment only arrives `latency` later; scoring
+   * now - lagMs lines chat up with the mic for the same moment. Use
+   * streamLatencyMs + 2000 (chat delivery) when chat is on, 0 when it is off.
+   */
+  lagMs?: number;
 }
 
 /**
@@ -114,7 +121,7 @@ export class TriggerEngine extends EventEmitter {
 
   start(sessionId: string) {
     this.sessionId = sessionId;
-    this.lastActivityAt = this.clock.now();
+    this.lastActivityAt = this.scoredNow();
     this.lastTriggerAt = -Infinity;
     this.timer?.clear();
     this.timer = this.clock.setInterval(() => this.tick(this.clock.now()), TICK_MS);
@@ -125,6 +132,9 @@ export class TriggerEngine extends EventEmitter {
     this.timer = null;
     return this.queue.drain(this.clock.now());
   }
+
+  /** Scored time, behind the wall clock by lagMs. */
+  private scoredNow() { return this.clock.now() - (this.opts.lagMs ?? 0); }
 
   /** Called by the judge so sweeps only cover time nobody looked at. */
   markJudged(now: number) { this.lastActivityAt = Math.max(this.lastActivityAt, now); }
@@ -140,7 +150,9 @@ export class TriggerEngine extends EventEmitter {
     return { chatRate, chatRatio, loudDb, keywords, money, micPeak };
   }
 
-  tick(now: number) {
+  tick(wallNow: number) {
+    // Score the moment `lag` ago, once every signal about it has arrived.
+    const now = wallNow - (this.opts.lagMs ?? 0);
     const m = this.measure(now);
     const score = triggerScore(m);
     const lastSecPeak = this.store.peakDb('mic', now - 1_000, now);
@@ -163,7 +175,7 @@ export class TriggerEngine extends EventEmitter {
       this.queue.add({ id: newId(), sessionId: this.sessionId, kind: 'sweep', reason: 'sweep', windowStart: now - SWEEP_EVERY_MS, windowEnd: now, createdAt: now });
     }
 
-    for (const c of this.queue.takeReady(now)) this.emit('candidate', c);
+    for (const c of this.queue.takeReady(wallNow)) this.emit('candidate', c);
   }
 }
 

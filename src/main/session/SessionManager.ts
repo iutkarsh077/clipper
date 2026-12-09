@@ -119,7 +119,8 @@ export class SessionManager extends EventEmitter {
       chat.opts.streamLatencyMs = s.streamLatencyMs;
       chat.start();
     } else this.status.youtube = 'not-connected';
-    this.d.trigger.opts = { threshold: s.triggerThreshold, sweeps: s.autoClip && !!this.d.judge() };
+    // Chat about a moment arrives about latency + 2 s later; score that far behind so chat and mic line up.
+    this.d.trigger.opts = { threshold: s.triggerThreshold, sweeps: s.autoClip && !!this.d.judge(), lagMs: chat ? s.streamLatencyMs + 2000 : 0 };
     this.d.trigger.start(this.sessionId);
     this.pushStatus();
   }
@@ -207,7 +208,7 @@ export class SessionManager extends EventEmitter {
       this.pauseJudge(err.message, err.kind === 'rate' ? this.d.clock.now() + 60_000 : null);
       return;
     }
-    this.d.trigger.markJudged(this.d.clock.now());
+    this.d.trigger.markJudged(c.windowEnd);
     this.sessionCost += res.costUsd;
     this.d.db.updateCandidateDecision(c.id, JSON.stringify(res.decision), res.usage.input_tokens + (res.usage.cache_read_input_tokens ?? 0) + (res.usage.cache_creation_input_tokens ?? 0), res.usage.output_tokens, res.costUsd);
     this.d.db.addSessionCost(c.sessionId, res.costUsd);
