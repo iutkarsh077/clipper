@@ -20,7 +20,6 @@ const api: ClipperApi = {
   updateClip: (id, patch) => ipcRenderer.invoke('clip:update', id, patch),
   trimClip: (id, a, b) => ipcRenderer.invoke('clip:trim', id, a, b),
   revealClip: (id) => ipcRenderer.invoke('clip:reveal', id),
-  remakeShort: (id) => ipcRenderer.invoke('clip:remakeShort', id),
   models: () => ipcRenderer.invoke('models'),
   testDatabase: (url) => ipcRenderer.invoke('db:test', url),
   checkLink: (link) => ipcRenderer.invoke('link:check', link),

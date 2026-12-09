@@ -209,14 +209,12 @@ app.whenReady().then(async () => {
     try {
       const a = Number(startS), b = Number(endS);
       const t = await trimClip(settings.get().ffmpegPath, row, a, b);
-      // Captions move with the new start; the Short is made again from the trimmed clip.
-      const captions = row.captions?.map((c) => ({ s: Math.round((c.s - Math.max(0, a)) * 100) / 100, text: c.text })).filter((c) => c.s < b - a) ?? null;
-      const clip = await db.updateClip(id, { ...t, captions });
+      // The Short is made again from the trimmed clip.
+      const clip = await db.updateClip(id, t);
       if (row.short_status && row.short_status !== 'off') void sessions.remakeShort(id);
       return { ok: true, clip };
     } catch (e) { return { ok: false, error: (e as Error).message }; }
   });
-  ipcMain.handle('clip:remakeShort', (_e, id: string) => sessions.remakeShort(String(id)));
   ipcMain.handle('clip:reveal', async (_e, id: string) => { const row = await db.getClip(id); if (row) shell.showItemInFolder(row.path); });
   ipcMain.handle('models', () => MODELS);
   ipcMain.handle('link:check', async (_e, input: string) => {

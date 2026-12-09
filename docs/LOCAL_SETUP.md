@@ -77,9 +77,9 @@ In link mode, Clipper checks the link every minute. Once the channel is live, th
 
 ### YouTube Shorts
 
-Every clip is also saved as a 9:16 (1080x1920) Short next to it, as `name.short.mp4`; the 16:9 clip stays. Claude picks the layout from the frames it already looked at: the facecam on top and the gameplay below when a webcam is visible, a 9:16 slice around the action, or the whole frame on a blurred background. The title shows at the top for the first 4 seconds and the streamer's speech (from Whisper) runs as captions. On the Clips page, switch between **Short (9:16)** and **Original (16:9)**, and copy the title and description (with hashtags) for YouTube. After a rename, **Remake Short** burns the new title in. Turn Shorts off under Setup > 4. Clips.
+Every clip is also saved as a 9:16 (1080x1920) Short next to it, as `name.short.mp4`; the 16:9 clip stays. Claude picks the layout from the frames it already looked at: the facecam on top and the gameplay below when a webcam is visible, a 9:16 slice around the action, or the whole frame on a blurred background. No text is drawn on the video. On the Clips page, switch between **Short (9:16)** and **Original (16:9)**, and copy the title and description (with hashtags) for YouTube. Trimming a clip makes its Short again. Turn Shorts off under Setup > 4. Clips.
 
-For auto clips the layout, title and description come in the same answer that picked the clip, so they cost nothing extra. A manual clip asks Claude once more with 6 frames, about $0.0004 on Claude Haiku 5.5. Without a Claude key, manual clips get the blurred whole-frame layout and no description. Captions need whisper-cli and its model.
+For auto clips the layout, title and description come in the same answer that picked the clip, so they cost nothing extra. A manual clip asks Claude once more with 6 frames, about $0.0004 on Claude Haiku 5.5. Without a Claude key, manual clips get the blurred whole-frame layout and no description.
 
 ## 4. Debug in VS Code
 
@@ -118,7 +118,6 @@ The installer lands in `dist\`. Without a code-signing certificate Windows Smart
 - **"Could not reach MongoDB"**: open Services (Win+R, `services.msc`) and start "MongoDB Server". Then restart Clipper.
 - **Link says "isn't live"** while you are live: run `yt-dlp -U`, then press Check again. If yt-dlp says YouTube wants a sign-in, wait a while and try again.
 - **"The channel is live now, but yt-dlp couldn't get the video stream"**: install Deno as in step 5, restart Clipper, and press Check again. If it still fails, run `yt-dlp -U`.
-- **A Short says "no title or captions"**: your ffmpeg build can't draw subtitles. Use a full build such as the gyan.dev "full" or "essentials" build, which include libass.
 - **No automatic clips**: the Live page lists every moment the trigger picked, with Claude's score and reason, or why Claude wasn't asked (for example no Claude key). A moment is clipped when Claude's score reaches "Claude score needed to cut". When the score stays above the trigger line, moments 20 s apart are merged into one, so Claude is asked about every 2 minutes.
 - **Chat per minute stays at 0**: look at the "Chat:" line under the status pills. It says how many chat messages were read and how late they arrive. If it says no messages after a minute, the VS Code terminal has a "No chat messages after 60 s" line with what yt-dlp reported; run `yt-dlp -U` and restart Clipper.
 - **"Could not run yt-dlp" or "ffmpeg not found"**: put the full path to the .exe on the Setup page, or fix PATH and reopen VS Code.

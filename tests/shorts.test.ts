@@ -5,9 +5,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { FakeClock } from '../src/main/core/clock';
 import { SignalStore } from '../src/main/signals/SignalStore';
-import {
-  assText, assTime, buildAss, captionChunks, cropOffset, layoutName, makeShort, shortFilter, shortPathFor,
-} from '../src/main/clips/ShortMaker';
+import { cropOffset, layoutName, makeShort, shortFilter, shortPathFor } from '../src/main/clips/ShortMaker';
 import { DEFAULT_STYLE, DESCRIBE_SCHEMA, DECISION_SCHEMA, HighlightJudge, SYSTEM_PROMPT, describeClip, sanitizeShort, type MessagesClient } from '../src/main/ai/HighlightJudge';
 import type { ShortStyle } from '../src/shared/types';
 import { makeApp } from './helpers/session';
@@ -50,26 +48,28 @@ describe('Shorts: layouts', () => {
     expect(cropOffset(3414, 1080, 0.5)).toBe(1166);
     expect(cropOffset(3414, 1080, 0)).toBe(0);
     expect(cropOffset(3414, 1080, 1)).toBe(2334);
-    expect(shortFilter(style({ layout: 'crop', crop_x: 0.5 }), 1920, 1080, 'a.ass')).toBe('[0:v]scale=-2:1920,crop=1080:1920:1166:0,setsar=1,subtitles=a.ass[v]');
+    expect(shortFilter(style({ layout: 'crop', crop_x: 0.5 }), 1920, 1080)).toBe('[0:v]scale=-2:1920,crop=1080:1920:1166:0,setsar=1[v]');
   });
 
   it('puts the whole frame on a blurred background for "fit"', () => {
-    const f = shortFilter(style({ layout: 'fit' }), 1920, 1080, null);
+    const f = shortFilter(style({ layout: 'fit' }), 1920, 1080);
     expect(f).toContain('boxblur');
     expect(f).toContain('[b]scale=1080:-2[fg]');
-    expect(f.endsWith(',null[v]')).toBe(true);
+    expect(f.endsWith(',setsar=1[v]')).toBe(true);
   });
 
   it('stacks the facecam over the gameplay for "stack"', () => {
-    const f = shortFilter(style({ layout: 'stack', crop_x: 0.5, facecam: { x: 0.75, y: 0.7, w: 0.25, h: 0.3 } }), 1920, 1080, 's.ass');
+    const f = shortFilter(style({ layout: 'stack', crop_x: 0.5, facecam: { x: 0.75, y: 0.7, w: 0.25, h: 0.3 } }), 1920, 1080);
     expect(f).toContain('[a]crop=480:324:1440:756,scale=1080:640:force_original_aspect_ratio=increase,crop=1080:640[top]');
     expect(f).toContain('[b]scale=-2:1280,crop=1080:1280:');
-    expect(f).toContain('[top][bot]vstack,setsar=1,subtitles=s.ass[v]');
+    expect(f).toContain('[top][bot]vstack,setsar=1[v]');
+    // No text is drawn on a Short.
+    for (const l of ['crop', 'fit', 'stack'] as const) expect(shortFilter(style({ layout: l, facecam: { x: 0.75, y: 0.7, w: 0.25, h: 0.3 } }), 1920, 1080)).not.toMatch(/subtitles|drawtext|ass/);
     expect(layoutName(style({ layout: 'stack', facecam: { x: 0.75, y: 0.7, w: 0.25, h: 0.3 } }), 1920, 1080)).toBe('facecam on top, gameplay below');
   });
 
   it('shows a picture narrower than 9:16 whole instead of cropping', () => {
-    expect(shortFilter(style({ layout: 'crop' }), 600, 1080, null)).toContain('boxblur');
+    expect(shortFilter(style({ layout: 'crop' }), 600, 1080)).toContain('boxblur');
   });
 
   it("keeps Claude's layout usable", () => {
@@ -92,36 +92,8 @@ describe('Shorts: layouts', () => {
   });
 });
 
-describe('Shorts: captions', () => {
-  it('splits speech into short captions timed by word count', () => {
-    const c = captionChunks([{ s: 2, text: 'no way he actually jumped off the roof' }], 30);
-    expect(c.map((x) => x.text)).toEqual(['no way he actually', 'jumped off the roof']);
-    expect(c[0].start).toBe(2);
-    expect(c[1].start).toBe(c[0].end);
-    expect(c[1].end).toBeCloseTo(2 + 0.5 + 8 * 0.45, 5);
-  });
-
-  it('ends a line when the next one starts, and at the end of the clip', () => {
-    const c = captionChunks([{ s: 1, text: 'one two three four five six' }, { s: 2, text: 'next' }, { s: 9.5, text: 'last words here' }], 10);
-    expect(c[c.length - 3].end).toBe(2);
-    expect(c[c.length - 1].end).toBe(10);
-  });
-
-  it("drops Whisper's no-speech markers and words spoken before the clip", () => {
-    expect(captionChunks([{ s: 3, text: '[BLANK_AUDIO]' }, { s: 4, text: ' (music) ' }], 20)).toEqual([]);
-    const c = captionChunks([{ s: -2, text: 'a b c d e f g h' }], 20);
-    expect(c[0].start).toBe(0);
-    expect(c.map((x) => x.text).join(' ').split(' ').length).toBeLessThan(8);
-  });
-
-  it('writes an ASS file with the title on top for 4 s and safe text', () => {
-    const ass = buildAss('He {did} it\\', [{ s: 5, text: 'what was {that}' }], 30);
-    expect(ass).toContain('PlayResX: 1080');
-    expect(ass).toContain('PlayResY: 1920');
-    expect(ass).toContain('Dialogue: 1,0:00:00.00,0:00:04.00,Title,,0,0,0,,{\\fad(200,400)}He did it/');
-    expect(ass).toContain('Caption,,0,0,0,,what was that');
-    expect(assTime(3725.5)).toBe('1:02:05.50');
-    expect(assText('a\n b')).toBe('a b');
+describe('Shorts: file names', () => {
+  it('puts the Short next to the clip', () => {
     expect(shortPathFor('C:\\clips\\x.mp4')).toBe('C:\\clips\\x.short.mp4');
     expect(shortPathFor('/c/x.t5.mp4', 9)).toBe('/c/x.t5.short9.mp4');
   });
@@ -130,44 +102,32 @@ describe('Shorts: captions', () => {
 describe('Shorts: real ffmpeg', () => {
   const tools = { ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe' };
 
-  it('makes a 1080x1920 Short in each layout, with sound, title and captions', async () => {
+  it('makes a 1080x1920 Short in each layout, with sound and no text on it', async () => {
     const dir = tempDir();
     const clip = testClip(dir);
-    const caps = [{ s: 4.5, text: 'look at that' }];
     for (const st of [
       style({ layout: 'fit' }),
       style({ layout: 'crop', crop_x: 0.2 }),
       style({ layout: 'stack', crop_x: 0.5, facecam: { x: 40 / 1280, y: 40 / 720, w: 300 / 1280, h: 200 / 720 } }),
     ]) {
       const out = join(dir, `${st.layout}.short.mp4`);
-      const r = await makeShort(tools, clip, out, st, 'Test title', caps);
-      expect(r.note).not.toMatch(/no title/);
+      await makeShort(tools, clip, out, st);
       const p = probe(out);
       expect(p).toMatchObject({ w: 1080, h: 1920, audio: true });
       expect(Math.abs(p.dur - 8)).toBeLessThan(0.3);
     }
-    // The captions file is removed afterwards.
     expect(readdirSync(dir).filter((f) => f.endsWith('.ass'))).toEqual([]);
 
     // Stack: the white facecam fills the top panel.
     expect(region(join(dir, 'stack.short.mp4'), 6, '1080:400:0:120').mean).toBeGreaterThan(200);
-    // Fit: the white title shows at the top for the first seconds and is gone at 6 s.
+    // Fit: the dark clip has no white text at the top or in the lower third.
     const fit = join(dir, 'fit.short.mp4');
-    expect(region(fit, 1, '1080:160:0:140').max).toBeGreaterThan(200);
-    expect(region(fit, 6, '1080:160:0:140').max).toBeLessThan(80);
-    // The caption shows in the lower third at 5 s and not at 2 s.
-    expect(region(fit, 5, '1080:200:0:1200').max).toBeGreaterThan(200);
-    expect(region(fit, 2, '1080:200:0:1200').max).toBeLessThan(80);
+    for (const t of [1, 5]) {
+      expect(region(fit, t, '1080:160:0:140').max).toBeLessThan(80);
+      expect(region(fit, t, '1080:200:0:1200').max).toBeLessThan(80);
+    }
   }, 120_000);
 
-  it('a title with filter-graph characters cannot break the Short', async () => {
-    const dir = tempDir();
-    const clip = testClip(dir, 3);
-    // A title made only of characters the filter graph chokes on can't break the Short: text goes in the
-    // ASS file, never on the command line.
-    const r = await makeShort(tools, clip, join(dir, 'x.short.mp4'), style({ layout: 'crop' }), "it's: [a,b];c=d", []);
-    expect(probe(r.path)).toMatchObject({ w: 1080, h: 1920 });
-  }, 60_000);
 });
 
 function stubReply(json: unknown, usage = { input_tokens: 3000, output_tokens: 120 }) {
@@ -218,7 +178,6 @@ describe('Shorts: in the app', () => {
   it("a manual clip gets Claude's title, description and a 9:16 Short, saved with the clip", async () => {
     const { client, calls } = stubReply(described);
     const app = await makeApp({ judge: (store) => new HighlightJudge(client, store), settings: { makeShorts: true, manualClipSeconds: 20 }, replaySeconds: 40 });
-    app.sessions.shortWaitMs = 0;
     const updates: string[] = [];
     app.sessions.on('clip:updated', (r: { short_status?: string | null }) => updates.push(String(r.short_status)));
     app.server.startStream();
@@ -233,7 +192,6 @@ describe('Shorts: in the app', () => {
       title: 'He jumped off the roof',
       description: 'Nobody expected this.\n#gaming #fail #shorts',
       short_style: { layout: 'stack' },
-      captions: [{ s: 10, text: 'he is going to jump' }],
     });
     expect(saved.short_note).toBe('facecam on top, gameplay below');
     expect(saved.short_path).toBe(shortPathFor(saved.path));
@@ -245,8 +203,7 @@ describe('Shorts: in the app', () => {
     // The describe call counts toward this stream's spend.
     expect(app.sessions.snapshot({ hasApiKey: true, hasGoogleToken: false }).sessionCostUsd).toBeCloseTo((3000 * 0.10 + 120 * 0.50) / 1e6, 4);
 
-    // Rename, then remake: a new file with the new title replaces the old one.
-    await app.db.updateClip(row.id, { title: 'Roof jump' });
+    // Remaking (after a trim) writes a new file that replaces the old one.
     expect(await app.sessions.remakeShort(row.id)).toEqual({ ok: true });
     const again = (await app.db.getClip(row.id))!;
     expect(again.short_path).not.toBe(saved.short_path);
@@ -258,7 +215,6 @@ describe('Shorts: in the app', () => {
 
   it('without an API key, a manual clip still gets a whole-frame Short and no description', async () => {
     const app = await makeApp({ judge: null, settings: { makeShorts: true, manualClipSeconds: 20 }, replaySeconds: 30 });
-    app.sessions.shortWaitMs = 0;
     app.server.startStream();
     await waitFor(() => app.sessions.sessionId !== null);
     const row = await app.sessions.clipNow();

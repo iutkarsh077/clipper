@@ -80,7 +80,6 @@ function ClipDetail({ clip, version, onPatch, onTrimmed }: {
   const [desc, setDesc] = useState(clip.description ?? '');
   const [view, setView] = useState<'short' | 'original'>(clip.short_status === 'ready' ? 'short' : 'original');
   const [copied, setCopied] = useState<string | null>(null);
-  const [remaking, setRemaking] = useState(false);
   // Claude's title and description can arrive after the clip opens; take them unless you are editing.
   useEffect(() => setTitle(clip.title), [clip.title]);
   useEffect(() => setDesc(clip.description ?? ''), [clip.description]);
@@ -89,12 +88,7 @@ function ClipDetail({ clip, version, onPatch, onTrimmed }: {
   const copy = async (what: string, text: string) => {
     try { await navigator.clipboard.writeText(text); setCopied(what); setTimeout(() => setCopied(null), 1500); } catch { setErr('Could not copy to the clipboard.'); }
   };
-  const remake = async () => {
-    setRemaking(true); setErr(null);
-    const r = await api.remakeShort(clip.id);
-    setRemaking(false);
-    if (!r.ok) setErr(r.error ?? 'Could not make the Short');
-  };
+
   const [inS, setIn] = useState<number | null>(null);
   const [outS, setOut] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -135,9 +129,6 @@ function ClipDetail({ clip, version, onPatch, onTrimmed }: {
       <div className="row">
         <button onClick={() => onPatch(clip.id, { description: desc })} disabled={desc === (clip.description ?? '')}>Save description</button>
         <button onClick={() => copy('desc', desc)} disabled={!desc}>{copied === 'desc' ? 'Copied' : 'Copy description'}</button>
-        {clip.short_status && clip.short_status !== 'off' && clip.short_status !== 'making' && (
-          <button onClick={remake} disabled={remaking} title="Make the Short again with the current title">{remaking ? 'Making…' : 'Remake Short'}</button>
-        )}
       </div>
       {!showShort && <>
       <label>Trim ({len.toFixed(1)} s)</label>

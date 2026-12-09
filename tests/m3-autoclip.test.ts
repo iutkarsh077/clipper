@@ -84,7 +84,6 @@ describe('M3: trigger -> Claude -> clip', () => {
     const calls: Anthropic.Beta.MessageCreateParamsNonStreaming[] = [];
     const pick: Decision = { ...highlight, layout: 'crop', crop_x: 0.3, description: 'The chair gave up at the worst moment.\n#gaming #fail #shorts' };
     const app = await makeApp({ judge: scriptedJudge([pick], calls), settings: { makeShorts: true } });
-    app.sessions.shortWaitMs = 0;
     app.server.startStream();
     await waitFor(() => app.sessions.sessionId !== null);
     const sid = app.sessions.sessionId!;

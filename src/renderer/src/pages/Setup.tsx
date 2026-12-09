@@ -86,7 +86,7 @@ export function SetupPage({ status }: { status: StatusSnapshot | null }) {
           <Field label="Clips folder"><input value={s.clipsDir} onChange={txt('clipsDir')} /></Field>
           <Field label="Hotkey to clip the last minute" hint="e.g. CommandOrControl+Shift+C or F9"><input value={s.hotkey} onChange={txt('hotkey')} /></Field>
         </div>
-        <label style={{ marginTop: 10 }}><input type="checkbox" checked={s.makeShorts} onChange={(e) => set('makeShorts', e.target.checked)} style={{ width: 'auto', marginRight: 8 }} />Also make a 9:16 YouTube Short of every clip, with captions, a title and a description</label>
+        <label style={{ marginTop: 10 }}><input type="checkbox" checked={s.makeShorts} onChange={(e) => set('makeShorts', e.target.checked)} style={{ width: 'auto', marginRight: 8 }} />Also make a 9:16 YouTube Short of every clip, with a title and a description to copy</label>
       </div>
 
       {missing.length > 0 && (

@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
-import type { AppSettings, Candidate, CaptionLine, ClipRow, Moment, ShortStyle, ShortText, SignalTick, StatusSnapshot } from '@shared/types';
+import type { AppSettings, Candidate, ClipRow, Moment, ShortStyle, ShortText, SignalTick, StatusSnapshot } from '@shared/types';
 import { CLIP_MAX_S, CLIP_MIN_S } from '../clips/ClipCutter';
 import { makeShort, shortPathFor } from '../clips/ShortMaker';
 import { DEFAULT_STYLE } from '../ai/HighlightJudge';
@@ -76,8 +76,6 @@ export class SessionManager extends EventEmitter {
   private clipCount = { auto: 0, manual: 0 };
   /** Shorts are made one at a time, after the clip is cut. */
   private shorting: Promise<void> = Promise.resolve();
-  /** How long to give Whisper to transcribe the end of a clip before its captions are read. */
-  shortWaitMs = 6_000;
 
   constructor(private d: SessionDeps) {
     super();
@@ -428,7 +426,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Makes the 9:16 Short for a freshly cut clip. Auto clips bring Claude's
+   * Makes the 9:16 Short (video only, no text on it) for a freshly cut clip. Auto clips bring Claude's
    * title, description and layout from the judge; manual clips ask Claude
    * for them here (one small request), or get the whole-frame layout when
    * Claude can't be asked.
@@ -440,19 +438,14 @@ export class SessionManager extends EventEmitter {
       return;
     }
     let cur = await this.patchClip(row, { short_status: 'making', short_note: null });
-    // Speech at the end of the clip is still being transcribed; give Whisper a moment.
-    const wait = Math.min(this.shortWaitMs, Math.max(0, row.end_ts + this.shortWaitMs - this.d.clock.now()));
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     if (!text) ({ text, style } = await this.describeManual(row));
-    const captions: CaptionLine[] = this.d.store.transcriptBetween(row.start_ts - 3000, row.end_ts)
-      .map((l) => ({ s: Math.round((l.ts - row.start_ts) / 10) / 100, text: l.text }));
     const st = style ?? DEFAULT_STYLE;
     const title = text?.title || cur.title;
-    cur = await this.patchClip(cur, { title, description: text?.description || null, short_style: st, captions });
+    cur = await this.patchClip(cur, { title, description: text?.description || null, short_style: st });
     try {
       const fresh = (await this.d.db.getClip(row.id).catch(() => undefined)) ?? cur;
       if (fresh.status === 'deleted') return;
-      const r = await makeShort({ ffmpegPath: s.ffmpegPath, ffprobePath: s.ffprobePath }, fresh.path, shortPathFor(fresh.path), st, title, captions);
+      const r = await makeShort({ ffmpegPath: s.ffmpegPath, ffprobePath: s.ffprobePath }, fresh.path, shortPathFor(fresh.path), st);
       log.info(`Short ready: ${r.path} (${r.note})`);
       await this.patchClip(cur, { short_path: r.path, short_status: 'ready', short_note: r.note });
     } catch (e) {
@@ -483,9 +476,8 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
-   * Makes a clip's Short again from its saved layout and captions, with its
-   * current title (after a rename or a trim). Writes a new file so a Short
-   * that is open in the player doesn't block it.
+   * Makes a clip's Short again from its saved layout, after a trim. Writes
+   * a new file so a Short that is open in the player doesn't block it.
    */
   remakeShort(id: string): Promise<{ ok: boolean; error?: string }> {
     const job = this.shorting.then(async () => {
@@ -494,7 +486,7 @@ export class SessionManager extends EventEmitter {
       const s = this.d.settings();
       const cur = await this.patchClip(row, { short_status: 'making', short_note: null });
       try {
-        const r = await makeShort({ ffmpegPath: s.ffmpegPath, ffprobePath: s.ffprobePath }, row.path, shortPathFor(row.path, this.d.clock.now()), row.short_style ?? DEFAULT_STYLE, row.title, row.captions ?? []);
+        const r = await makeShort({ ffmpegPath: s.ffmpegPath, ffprobePath: s.ffprobePath }, row.path, shortPathFor(row.path, this.d.clock.now()), row.short_style ?? DEFAULT_STYLE);
         if (row.short_path && row.short_path !== r.path) { try { rmSync(row.short_path, { force: true }); } catch { /* still open; harmless */ } }
         await this.patchClip(cur, { short_path: r.path, short_status: 'ready', short_note: r.note });
         return { ok: true };

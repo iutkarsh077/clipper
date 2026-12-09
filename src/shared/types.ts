@@ -41,7 +41,7 @@ export interface AppSettings {
   youtubeLink: string;            // link mode: channel (https://www.youtube.com/@name) or live video link
   ytDlpPath: string;              // "yt-dlp" if on PATH
   setupVersion: number;           // 2 = link-mode Setup page (OBS hidden)
-  makeShorts: boolean;            // also export each clip as a 9:16 YouTube Short with captions
+  makeShorts: boolean;            // also export each clip as a 9:16 YouTube Short (no text on the video)
 }
 
 export type ObsConnState = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -81,9 +81,6 @@ export interface ShortText {
   description: string;
 }
 
-/** One caption line, in seconds from the start of the clip. */
-export interface CaptionLine { s: number; text: string; }
-
 export interface Decision extends ShortStyle {
   description: string;
   is_highlight: boolean;
@@ -116,8 +113,6 @@ export interface ClipRow {
   /** Why making the Short failed, or which layout it used. */
   short_note?: string | null;
   short_style?: ShortStyle | null;
-  /** Speech in the clip (from Whisper), kept so a trimmed or renamed clip gets its captions back. */
-  captions?: CaptionLine[] | null;
 }
 
 export interface SessionRow {
@@ -202,8 +197,6 @@ export interface ClipperApi {
   /** Of the auto clips you reviewed (kept or deleted), how many you kept. */
   keepRate(sessionId?: string): Promise<{ auto: number; kept: number; rate: number }>;
   updateClip(id: string, patch: { title?: string; description?: string; status?: ClipRow['status']; feedback?: number | null }): Promise<ClipRow | null>;
-  /** Makes the 9:16 Short again, e.g. after a rename (uses the current title). */
-  remakeShort(id: string): Promise<{ ok: boolean; error?: string }>;
   trimClip(id: string, startS: number, endS: number): Promise<{ ok: boolean; error?: string; clip?: ClipRow }>;
   revealClip(id: string): Promise<void>;
   models(): Promise<ModelInfo[]>;

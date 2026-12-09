@@ -17,7 +17,7 @@ export interface CandidateRecord {
   created_at: number;
 }
 
-export type ClipPatch = Partial<Pick<ClipRow, 'title' | 'status' | 'feedback' | 'path' | 'thumb_path' | 'start_ts' | 'end_ts' | 'description' | 'short_path' | 'short_status' | 'short_note' | 'short_style' | 'captions'>>;
+export type ClipPatch = Partial<Pick<ClipRow, 'title' | 'status' | 'feedback' | 'path' | 'thumb_path' | 'start_ts' | 'end_ts' | 'description' | 'short_path' | 'short_status' | 'short_note' | 'short_style'>>;
 
 /** The subset of a MongoDB collection this app uses (lets tests run without a server). */
 export interface CollectionLike<T extends { _id: string }> {
@@ -34,7 +34,7 @@ type SessionDoc = Omit<SessionRow, 'id'> & { _id: string };
 type CandidateDoc = Omit<CandidateRecord, 'id'> & { _id: string };
 type ClipDoc = Omit<ClipRow, 'id'> & { _id: string };
 
-const CLIP_FIELDS = ['title', 'status', 'feedback', 'path', 'thumb_path', 'start_ts', 'end_ts', 'description', 'short_path', 'short_status', 'short_note', 'short_style', 'captions'] as const;
+const CLIP_FIELDS = ['title', 'status', 'feedback', 'path', 'thumb_path', 'start_ts', 'end_ts', 'description', 'short_path', 'short_status', 'short_note', 'short_style'] as const;
 
 function toRow<T extends { _id: string }>(d: T | null): (Omit<T, '_id'> & { id: string }) | undefined {
   if (!d) return undefined;
