@@ -48,6 +48,7 @@ export class LinkSource extends EventEmitter {
   private capturing = false;
   private failures = 0;
   private checking = false;
+  private recheck = false;
 
   constructor(store: SignalStore, private clock: Clock, public opts: LinkSourceOptions, private hooks: LinkSourceHooks = {}) {
     super();
@@ -68,6 +69,12 @@ export class LinkSource extends EventEmitter {
     this.recorder.opts = this.recorderOpts();
     this.chat.opts = { ...this.chat.opts, ytDlpPath: opts.ytDlpPath, workDir: join(opts.workDir, 'chat') };
     if (linkChanged && this.pollTimer && !this.capturing) { this.unwatch(); this.watch(); }
+    else if (linkChanged && this.capturing) {
+      // Recording the old link's stream: end that session, then check the new link straight away.
+      log.info('The YouTube link changed while recording; ending this stream and checking the new link');
+      this.recheck = true;
+      this.emit('ended');
+    }
   }
 
   private set(state: LinkState, detail: string | undefined) {
@@ -115,7 +122,12 @@ export class LinkSource extends EventEmitter {
     this.failures = 0;
     this.recorder.reset();
     this.recorder.start((this.hooks.inputArgs ?? hlsInputArgs)(this.current.hlsUrl, this.current.audioUrl));
-    if (this.hooks.chat ?? true) this.chat.start(`https://www.youtube.com/watch?v=${this.current.videoId}`);
+    if (this.hooks.chat ?? true) {
+      try { this.chat.start(`https://www.youtube.com/watch?v=${this.current.videoId}`); } catch (e) {
+        log.warn(`Live chat could not start: ${(e as Error).message}`);
+        this.chat.emit('state', 'error', 'Live chat could not start; clips still use video and audio.');
+      }
+    }
     this.set('reconnecting', 'Starting the recording…');
     return true;
   }
@@ -149,6 +161,7 @@ export class LinkSource extends EventEmitter {
     await Promise.all([this.recorder.stop(), this.chat.stop()]);
     if (this.pollTimer) this.set('waiting', 'The stream ended. Waiting for the next one.');
     else this.set('off', undefined);
+    if (this.recheck && this.pollTimer) { this.recheck = false; void this.checkOnce(); }
   }
 
   saveRecent(from: number) { return this.recorder.saveRecent(from); }

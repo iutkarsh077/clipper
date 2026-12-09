@@ -6,6 +6,7 @@ import type { Clock } from '../core/clock';
 import { log } from '../core/log';
 import type { ChatKind, ChatMessage, SignalStore } from '../signals/SignalStore';
 import { jsRuntimeArgs } from './resolve';
+import { killTree } from '../core/proc';
 
 // Reads a public live chat with yt-dlp (no Google sign-in, no API quota):
 //   yt-dlp --skip-download --write-subs --sub-langs live_chat --no-part -o <dir>/chat <video>
@@ -95,26 +96,32 @@ export class LiveChatReader extends EventEmitter {
   private file = '';
   private stopping = false;
   private seen = 0;
+  private runNo = 0;
 
   constructor(private store: SignalStore, private clock: Clock, public opts: LiveChatReaderOptions) { super(); }
 
   get messagesSeen() { return this.seen; }
 
   start(videoUrl: string) {
-    if (this.proc) return;
-    mkdirSync(this.opts.workDir, { recursive: true });
-    this.file = join(this.opts.workDir, 'chat.live_chat.json');
-    rmSync(this.file, { force: true });
+    if (this.proc) { killTree(this.proc, true); this.proc = null; } // an old reader that never closed
+    // A new folder each time: on Windows a file another process still holds can't be deleted,
+    // and that used to stop the whole session from starting.
+    try { rmSync(this.opts.workDir, { recursive: true, force: true }); } catch { /* still open somewhere; the new folder avoids it */ }
+    const runDir = join(this.opts.workDir, `run${++this.runNo}-${Date.now()}`);
+    mkdirSync(runDir, { recursive: true });
+    this.file = join(runDir, 'chat.live_chat.json');
     this.pos = 0;
     this.partial = '';
     this.stopping = false;
-    const args = [...jsRuntimeArgs(this.opts.ytDlpPath), '--no-warnings', '--ignore-no-formats-error', '--skip-download', '--write-subs', '--sub-langs', 'live_chat', '--no-part', '--no-playlist', '-o', join(this.opts.workDir, 'chat'), videoUrl];
+    const args = [...jsRuntimeArgs(this.opts.ytDlpPath), '--no-warnings', '--ignore-no-formats-error', '--skip-download', '--write-subs', '--sub-langs', 'live_chat', '--no-part', '--no-playlist', '-o', join(runDir, 'chat'), videoUrl];
     const p = spawn(this.opts.ytDlpPath, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     this.proc = p;
     let tail = '';
     p.stderr!.on('data', (d: Buffer) => { tail = (tail + d.toString()).slice(-2000); });
     p.on('error', (e) => { this.proc = null; this.emit('state', 'error', `Could not start yt-dlp for chat: ${e.message}`); });
-    p.on('close', (code) => {
+    // 'exit', not 'close': a leftover child can keep the pipes open long after yt-dlp itself ends.
+    p.on('exit', (code) => {
+      if (this.proc !== p) return;
       this.proc = null;
       this.poll();
       if (!this.stopping) {
@@ -157,10 +164,12 @@ export class LiveChatReader extends EventEmitter {
     this.timer = null;
     const p = this.proc;
     if (p) {
-      p.kill();
+      this.proc = null;
+      killTree(p);
       await new Promise<void>((res) => {
-        const t = setTimeout(() => { p.kill('SIGKILL'); res(); }, 3000);
-        p.once('close', () => { clearTimeout(t); res(); });
+        if (p.exitCode !== null || p.signalCode !== null) { res(); return; }
+        const t = setTimeout(() => { killTree(p, true); res(); }, 3000);
+        p.once('exit', () => { clearTimeout(t); res(); });
       });
     }
     this.poll();

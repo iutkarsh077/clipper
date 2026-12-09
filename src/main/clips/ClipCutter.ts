@@ -246,7 +246,9 @@ export class ClipCutter extends EventEmitter {
     const started = this.clock.now();
     const r = await run(this.opts.ffmpegPath, buildCutArgs(saved.path, plan, mp4), { timeoutMs: 180_000 });
     if (r.code !== 0) throw new Error(`ffmpeg failed: ${r.stderr.trim().slice(-400)}`);
-    const th = await run(this.opts.ffmpegPath, buildThumbArgs(saved.path, plan.ss, jpg), { timeoutMs: 30_000 });
+    // Thumbnail from the middle of the finished clip: it starts on a keyframe, so the frame decodes
+    // cleanly, and the middle is more telling than a stream's first, often black, second.
+    const th = await run(this.opts.ffmpegPath, buildThumbArgs(mp4, Math.max(0, plan.t / 2 - 1), jpg), { timeoutMs: 30_000 });
     log.info(`Cut ${mp4} (${plan.t.toFixed(1)} s) in ${this.clock.now() - started} ms`);
     const row: ClipRow = {
       id: newId(),

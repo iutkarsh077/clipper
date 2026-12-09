@@ -79,7 +79,11 @@ export class SessionManager extends EventEmitter {
     d.mic.on('state', (s: 'running' | 'error' | 'off', detail?: string) => { this.status.mic = s; this.status.micDetail = detail; this.pushStatus(); });
     const link = d.link;
     if (link) {
-      link.on('live', () => { if (this.mode() === 'link' && !this.streaming) void this.startSession(); });
+      link.on('live', () => {
+        if (this.mode() === 'link' && !this.streaming) {
+          this.startSession().catch((e) => this.banner('error', `Could not start the session: ${(e as Error).message}`));
+        }
+      });
       link.on('ended', () => { if (this.streaming && this.sessionMode === 'link') void this.stopSession(); });
       link.on('changed', () => this.pushStatus());
       link.chat.on('state', (st: 'live' | 'error' | 'off', detail?: string) => {
@@ -125,7 +129,11 @@ export class SessionManager extends EventEmitter {
     this.pushStatus();
   }
 
+  /** The session that is still wrapping up, if any; a new one waits for it. */
+  private stopping: Promise<void> | null = null;
+
   async startSession() {
+    if (this.stopping) await this.stopping;
     if (this.streaming) return;
     if (this.mode() === 'link') return this.startLinkSession();
     this.streaming = true;
@@ -188,15 +196,22 @@ export class SessionManager extends EventEmitter {
     if (s.recordSignals) this.startRecorder(s);
     this.d.cutter.setSaver((from) => link.saveRecent(from));
     this.status.youtube = 'waiting-for-broadcast';
-    link.beginCapture();
+    // Scoring first, so a problem starting the recording or chat can't leave it off.
     this.d.trigger.opts = { threshold: s.triggerThreshold, sweeps: s.autoClip && !!this.d.judge(), lagMs: this.linkLagMs };
     this.d.trigger.start(this.sessionId);
+    try { link.beginCapture(); } catch (e) { this.banner('error', `Could not start recording the stream: ${(e as Error).message}`); }
     this.pushStatus();
   }
 
   async stopSession() {
-    if (!this.streaming) return;
-    if (this.sessionMode === 'link') return this.stopLinkSession();
+    if (!this.streaming) return this.stopping ?? undefined;
+    const done: Promise<void> = (this.sessionMode === 'link' ? this.stopLinkSession() : this.stopObsSession())
+      .finally(() => { if (this.stopping === done) this.stopping = null; });
+    this.stopping = done;
+    return done;
+  }
+
+  private async stopObsSession() {
     this.streaming = false;
     const leftovers = this.d.trigger.stop();
     for (const c of leftovers) this.enqueueJudge(c);

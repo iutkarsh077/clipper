@@ -294,6 +294,12 @@ describe('link mode end to end (real ffmpeg, real time)', () => {
     const expectedSecond = 10 + (clip.start_ts - burst) / 1000;
     expect(Math.abs(secondForLuma(firstFrameLuma(clip.path)) - expectedSecond)).toBeLessThanOrEqual(1);
 
+    // The thumbnail comes from the middle of the clip, not its first second.
+    expect(clip.thumb_path).toBeTruthy();
+    const thumbY = firstFrameLuma(clip.thumb_path!);
+    const thumbSecond = Math.min(Math.abs(secondForLuma(thumbY) - expectedSecond - 4.5), Math.abs(thumbY * 219 / 255 / 2 - expectedSecond - 4.5));
+    expect(thumbSecond).toBeLessThanOrEqual(1.5);
+
     // Frames reached the store for Claude, and the rolling recording is gone.
     expect(link.recorder.framesPushed).toBeGreaterThanOrEqual(10);
     expect(existsSync(join(dir, 'link', 'video')) ? readdirSync(join(dir, 'link', 'video')) : []).toEqual([]);
@@ -302,4 +308,87 @@ describe('link mode end to end (real ffmpeg, real time)', () => {
     link.unwatch();
     await pair.close();
   }, 90_000);
+});
+
+/** A stand-in for yt-dlp's live chat: appends a chat line every 300 ms until stopped. */
+function fakeChatYtDlp(dir: string): string {
+  const fake = join(dir, 'yt-dlp-chat');
+  const line = JSON.stringify({ replayChatItemAction: { actions: [{ addChatItemAction: { item: { liveChatTextMessageRenderer: { message: { runs: [{ text: 'gg' }] }, authorName: { simpleText: 'viewer' }, timestampUsec: 'TS' } } } }] }, isLive: true });
+  writeFileSync(fake, `#!/usr/bin/env node
+const fs = require('fs'); const a = process.argv.slice(2); const out = a[a.indexOf('-o') + 1] + '.live_chat.json';
+setInterval(() => fs.appendFileSync(out, ${JSON.stringify(line)}.replace('TS', String(Date.now() * 1000)) + '\\n'), 300);
+`);
+  chmodSync(fake, 0o755);
+  return fake;
+}
+
+function shortLive(dir: string): string {
+  const out = join(dir, 'live.ts');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25:d=60', '-f', 'lavfi', '-i', 'sine=d=60',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25', '-c:a', 'aac', '-shortest', '-f', 'mpegts', out]);
+  return out;
+}
+
+describe('link mode: chat, signals and switching streams', () => {
+  async function rig(workDir?: string) {
+    const dir = tempDir();
+    const fixture = shortLive(dir);
+    const fake = fakeChatYtDlp(dir);
+    const pair = await connectedPair();
+    const clock = systemClock;
+    const settings: AppSettings = { ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), recordSignals: false, sourceMode: 'link', youtubeLink: 'https://www.youtube.com/@first', ytDlpPath: fake };
+    const db = memoryStore();
+    const store = new SignalStore(clock);
+    const trigger = new TriggerEngine(store, clock, { threshold: 0.6, sweeps: false });
+    const ticks: { chatPerMin: number }[] = [];
+    trigger.on('tick', (t) => ticks.push(t));
+    const frames = new FrameSampler(pair.obs, store, clock);
+    const meter = new LevelMeter(pair.obs, store, clock, { mic: 'Mic/Aux', desktop: 'Desktop Audio' });
+    const mic = new MicTranscriber(store, clock, { ffmpegPath: 'ffmpeg', whisperPath: 'whisper-cli', whisperModelPath: '', micDevice: '', tempDir: join(dir, 'tmp') });
+    const cutter = new ClipCutter(pair.obs, clock, { ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe', clipsDir: settings.clipsDir, deleteReplayAfterCut: true }, (row) => db.insertClip(row));
+    const check = async (_p: string, l: string): Promise<LiveCheck> => ({ live: true, videoId: l.endsWith('@first') ? 'firstvideo1' : 'secondvide2', title: l, hlsUrl: fixture });
+    const linkOpts = () => ({ link: settings.youtubeLink, ytDlpPath: fake, ffmpegPath: 'ffmpeg', whisperPath: 'whisper-cli', whisperModelPath: '', workDir: workDir ?? join(dir, 'link') });
+    const link = new LinkSource(store, clock, linkOpts(), { check, pollMs: 60_000, retryMs: 100 });
+    const sessions = new SessionManager({ obs: pair.obs, clock, store, trigger, frames, levels: meter, mic, cutter, db, settings: () => settings, chat: () => null, judge: () => null, link });
+    sessions.linkLagMs = 0;
+    const banners: string[] = [];
+    sessions.on('banner', (b: { text: string }) => banners.push(b.text));
+    const status = () => sessions.snapshot({ hasApiKey: false, hasGoogleToken: false });
+    const close = async () => { link.unwatch(); await sessions.stopSession(); await pair.close(); };
+    return { dir, settings, link, sessions, ticks, store, db, status, banners, linkOpts, close };
+  }
+
+  it('a recording starts chat and the signals, and a new link switches over without waiting', async () => {
+    const r = await rig();
+    await r.sessions.applyMode();
+    await waitFor(() => r.link.state === 'recording', 10_000);
+    const first = r.sessions.sessionId!;
+    await waitFor(() => r.ticks.length >= 3 && r.store.chatCount(0, Date.now() + 1000) >= 3, 10_000);
+    expect(r.status().youtube).toBe('live');
+
+    // Change the link mid-stream, as on the Setup page.
+    r.settings.youtubeLink = 'https://www.youtube.com/@second';
+    r.link.configure(r.linkOpts());
+    await r.sessions.applyMode();
+    await waitFor(() => r.link.videoId === 'secondvide2' && r.link.state === 'recording', 15_000);
+    await waitFor(() => r.sessions.sessionId !== null && r.sessions.sessionId !== first, 5_000);
+    const ticksBefore = r.ticks.length;
+    await waitFor(() => r.ticks.length >= ticksBefore + 3 && r.store.chatCount(0, Date.now() + 1000) >= 3, 10_000);
+    expect(r.status()).toMatchObject({ streaming: true, youtube: 'live' });
+    expect(r.ticks.at(-1)!.chatPerMin).toBeGreaterThan(0);
+    expect((await r.db.getSession(first))?.ended_at).toBeTruthy();
+    await r.close();
+  }, 60_000);
+
+  it('a problem starting the recording still leaves the signals running', async () => {
+    const dir = tempDir();
+    const blocker = join(dir, 'not-a-folder');
+    writeFileSync(blocker, 'x'); // the work folder can't be made under a file
+    const r = await rig(join(blocker, 'link'));
+    await r.sessions.applyMode();
+    await waitFor(() => r.sessions.sessionId !== null, 10_000);
+    await waitFor(() => r.ticks.length >= 2, 10_000);
+    expect(r.banners.some((b) => /Could not start recording/.test(b))).toBe(true);
+    await r.close();
+  }, 30_000);
 });

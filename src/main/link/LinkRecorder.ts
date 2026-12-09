@@ -103,7 +103,9 @@ export class LinkRecorder extends EventEmitter {
 
   /** Deletes everything from earlier sessions. */
   reset() {
-    rmSync(this.opts.workDir, { recursive: true, force: true });
+    // Best effort: on Windows a file another process still holds can't be deleted yet,
+    // and that must never stop a session from starting or ending.
+    try { rmSync(this.opts.workDir, { recursive: true, force: true }); } catch (e) { log.warn(`Could not clear the old recording: ${(e as Error).message}`); }
     this.segments = [];
     this.runNo = 0;
   }
@@ -112,7 +114,7 @@ export class LinkRecorder extends EventEmitter {
   start(inputArgs: string[]) {
     if (this.proc) return;
     this.runNo++;
-    this.runDir = join(this.opts.workDir, `run${this.runNo}`);
+    this.runDir = join(this.opts.workDir, `run${this.runNo}-${Date.now()}`); // a new name, so leftovers can't clash
     mkdirSync(this.runDir, { recursive: true });
     this.audStarts.clear();
     this.lastAud = -1;
