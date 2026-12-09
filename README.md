@@ -41,6 +41,24 @@ Then open the Setup page: OBS password, API key, YouTube, mic device, ffmpeg/whi
 
 Clips go to `Videos\Clipper\<session>\` as MP4 + JPG thumbnail. The Clips page lets you watch, rename, trim, keep, rate and delete them.
 
+## Tune the trigger on a real stream
+
+With "Save each stream's signals" on (Setup page), each session writes `signals.jsonl` next to its clips: mic levels, chat, speech and your marks, but no video. Press **Ctrl+Shift+M** during a stream whenever something clip-worthy happens. Afterwards:
+
+```
+npm run replay -- "C:\Users\you\Videos\Clipper\<session>\signals.jsonl" --threshold 0.5,0.6,0.7
+```
+
+It replays the stream through the trigger engine and shows, per threshold, how many of your marks it caught (within 15 s), which it missed, and how many triggers had no mark. It makes no API calls. Pick the threshold you like and set it on the Setup page.
+
+## Try it without OBS
+
+```
+npm run mock-obs -- --port 4455 --replay C:\path\to\any-recording.mkv
+```
+
+A fake OBS WebSocket server. Type `start` / `stop` to start and stop the fake stream. Hotkey clips are cut from the MKV you pass.
+
 ## Tests
 
 ```
