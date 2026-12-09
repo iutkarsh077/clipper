@@ -4,6 +4,8 @@ A Windows app that runs next to OBS while you stream to YouTube. It watches the 
 
 Built from the "Auto-clipper technical design (OBS, YouTube Live, Windows)" doc. Electron + React + TypeScript.
 
+**Setting it up on your PC in VS Code, and which keys you need:** see [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md).
+
 ## What you need on the PC
 
 1. **Node.js 20 or newer** (nodejs.org, LTS installer).

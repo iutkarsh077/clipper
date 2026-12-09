@@ -13,6 +13,8 @@ settings.json
 *.pem
 *.pfx
 *.p12
-.vscode/
+.vscode/*
+!.vscode/launch.json
+!.vscode/extensions.json
 .DS_Store
 coverage/
