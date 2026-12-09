@@ -1,10 +1,41 @@
 # Clipper
 
+![Clipper: auto-clip your livestreams](docs/thumbnail.png)
+
 A Windows app that runs next to OBS while you stream to YouTube. It watches the screen, your mic, game audio and chat, asks Claude whether a moment is worth clipping, and cuts finished MP4 clips from OBS's replay buffer. A hotkey cuts a clip by hand at any time.
 
 Built from the "Auto-clipper technical design (OBS, YouTube Live, Windows)" doc. Electron + React + TypeScript.
 
-**Setting it up on your PC in VS Code, and which keys you need:** see [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md).
+## Set up on your PC (Windows, about 15 minutes)
+
+You need a YouTube channel link and a Claude API key. Everything else is free.
+
+**1. Install these** (open a new terminal afterwards):
+
+- **Git** from git-scm.com and **Node.js 22 LTS** from nodejs.org.
+- **ffmpeg** from gyan.dev ("ffmpeg-release-essentials.zip"). Unzip it to `C:\tools\ffmpeg` and add `C:\tools\ffmpeg\bin` to your PATH.
+- **yt-dlp.exe** from github.com/yt-dlp/yt-dlp (Releases). Put it in `C:\tools`. Then install Deno, which yt-dlp needs: `winget install DenoLand.Deno`.
+- **MongoDB Community Server** from mongodb.com/try/download/community, with "Install MongoD as a Service" ticked. (Optional: without it, the clip list resets when Clipper closes. A MongoDB Atlas connection string works too.)
+
+**2. Get the code and start it:**
+
+```
+git clone https://github.com/iutkarsh077/clipper.git
+cd clipper
+npm install
+npm run dev
+```
+
+**3. Fill in the Setup tab:**
+
+1. **YouTube channel:** paste your channel link, like `https://www.youtube.com/@yourchannel`, and press **Check**.
+2. **Claude API key:** create one at console.anthropic.com > API Keys (it needs a little credit under Billing), paste it, and press **Check and save**.
+3. **Database:** leave it for a local MongoDB, or paste an Atlas connection string and press **Connect and save**.
+4. Press **Save settings**.
+
+**4. Go live.** Clipper checks your link every minute. When the channel is live, the **Live** tab shows "Recording", and clips plus their 9:16 Shorts, with a title and description to copy, appear in the **Clips** tab. **Stop recording** on the Live tab stops it; **Ctrl+Shift+C** clips the last minute by hand.
+
+Speech in clips (whisper.cpp), VS Code debugging and troubleshooting are in [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md).
 
 ## What you need on the PC
 
