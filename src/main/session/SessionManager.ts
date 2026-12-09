@@ -1,8 +1,11 @@
 import { EventEmitter } from 'node:events';
 import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
-import type { AppSettings, Candidate, ClipRow, Moment, SignalTick, StatusSnapshot } from '@shared/types';
+import { rmSync } from 'node:fs';
+import type { AppSettings, Candidate, CaptionLine, ClipRow, Moment, ShortStyle, ShortText, SignalTick, StatusSnapshot } from '@shared/types';
 import { CLIP_MAX_S, CLIP_MIN_S } from '../clips/ClipCutter';
+import { makeShort, shortPathFor } from '../clips/ShortMaker';
+import { DEFAULT_STYLE } from '../ai/HighlightJudge';
 import type { Clock } from '../core/clock';
 import { newId } from '../core/ids';
 import { log } from '../core/log';
@@ -15,7 +18,7 @@ import type { SignalStore } from '../signals/SignalStore';
 import type { TriggerEngine } from '../signals/TriggerEngine';
 import type { HighlightJudge, JudgeError } from '../ai/HighlightJudge';
 import type { ClipCutter } from '../clips/ClipCutter';
-import type { Store } from '../db/Store';
+import type { ClipPatch, Store } from '../db/Store';
 import type { LinkSource } from '../link/LinkSource';
 
 export interface SessionDeps {
@@ -41,7 +44,8 @@ export interface SessionDeps {
  * Starts and stops everything when OBS starts and stops streaming (design §2
  * steps 1, 2, 11), routes candidates to the judge and highlights to the cutter.
  *
- * Emits 'status' (StatusSnapshot), 'banner' ({level,text}), 'clip' (ClipRow).
+ * Emits 'status' (StatusSnapshot), 'banner' ({level,text}), 'clip' (ClipRow),
+ * 'clip:updated' (ClipRow, e.g. when its Short is ready).
  */
 export class SessionManager extends EventEmitter {
   sessionId: string | null = null;
@@ -70,6 +74,10 @@ export class SessionManager extends EventEmitter {
   recentTicks: SignalTick[] = [];
   /** Clips cut during the current stream. */
   private clipCount = { auto: 0, manual: 0 };
+  /** Shorts are made one at a time, after the clip is cut. */
+  private shorting: Promise<void> = Promise.resolve();
+  /** How long to give Whisper to transcribe the end of a clip before its captions are read. */
+  shortWaitMs = 6_000;
 
   constructor(private d: SessionDeps) {
     super();
@@ -274,6 +282,7 @@ export class SessionManager extends EventEmitter {
     await this.d.mic.stop();
     await this.judging;
     while (this.d.cutter.pending()) await new Promise((r) => setTimeout(r, 200));
+    await this.shorting;
     if (this.weStartedReplay) {
       await this.d.obs.call('StopReplayBuffer').catch(() => undefined);
       this.weStartedReplay = false;
@@ -294,6 +303,7 @@ export class SessionManager extends EventEmitter {
     await link.endCapture();
     await this.judging;
     while (this.d.cutter.pending()) await new Promise((r) => setTimeout(r, 200));
+    await this.shorting;
     this.d.cutter.setSaver(null);
     link.cleanup();
     if (this.sessionId) await this.save(this.d.db.endSession(this.sessionId, this.d.clock.now()));
@@ -320,6 +330,7 @@ export class SessionManager extends EventEmitter {
       title: 'Manual clip', category: 'manual', score: null,
     });
     this.record({ type: 'manual-clip', ts: now });
+    this.queueShort(row, null, null);
     return row;
   }
 
@@ -399,6 +410,8 @@ export class SessionManager extends EventEmitter {
           title: dec.title || 'Highlight', category: dec.category, score: dec.score,
         });
         this.moment(c.id, { state: 'cut', note: dec.reason, clipSeconds: Math.round((row.end_ts - row.start_ts) / 1000) });
+        // The same answer already holds the Short's text and layout, so the Short costs nothing more.
+        this.queueShort(row, { title: dec.title || 'Highlight', description: dec.description }, { layout: dec.layout, crop_x: dec.crop_x, facecam: dec.facecam });
       } catch (e) {
         this.moment(c.id, { state: 'failed', note: `Could not cut it: ${(e as Error).message}` });
         this.banner('warn', `A highlight was found but could not be cut: ${(e as Error).message}`);
@@ -406,6 +419,100 @@ export class SessionManager extends EventEmitter {
     } else {
       this.moment(c.id, { state: 'not-cut', score: dec.score, title: dec.title, note: `${dec.reason} (score ${dec.score}, you need ${s.scoreThreshold})` });
     }
+  }
+
+  // --- 9:16 Shorts -------------------------------------------------------------
+
+  private queueShort(row: ClipRow, text: ShortText | null, style: ShortStyle | null) {
+    this.shorting = this.shorting.then(() => this.shortOne(row, text, style)).catch((e) => log.error(`Short failed: ${e}`));
+  }
+
+  /**
+   * Makes the 9:16 Short for a freshly cut clip. Auto clips bring Claude's
+   * title, description and layout from the judge; manual clips ask Claude
+   * for them here (one small request), or get the whole-frame layout when
+   * Claude can't be asked.
+   */
+  private async shortOne(row: ClipRow, text: ShortText | null, style: ShortStyle | null) {
+    const s = this.d.settings();
+    if (!s.makeShorts) {
+      if (text) await this.patchClip(row, { title: text.title, description: text.description || null, short_status: 'off' });
+      return;
+    }
+    let cur = await this.patchClip(row, { short_status: 'making', short_note: null });
+    // Speech at the end of the clip is still being transcribed; give Whisper a moment.
+    const wait = Math.min(this.shortWaitMs, Math.max(0, row.end_ts + this.shortWaitMs - this.d.clock.now()));
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    if (!text) ({ text, style } = await this.describeManual(row));
+    const captions: CaptionLine[] = this.d.store.transcriptBetween(row.start_ts - 3000, row.end_ts)
+      .map((l) => ({ s: Math.round((l.ts - row.start_ts) / 10) / 100, text: l.text }));
+    const st = style ?? DEFAULT_STYLE;
+    const title = text?.title || cur.title;
+    cur = await this.patchClip(cur, { title, description: text?.description || null, short_style: st, captions });
+    try {
+      const fresh = (await this.d.db.getClip(row.id).catch(() => undefined)) ?? cur;
+      if (fresh.status === 'deleted') return;
+      const r = await makeShort({ ffmpegPath: s.ffmpegPath, ffprobePath: s.ffprobePath }, fresh.path, shortPathFor(fresh.path), st, title, captions);
+      log.info(`Short ready: ${r.path} (${r.note})`);
+      await this.patchClip(cur, { short_path: r.path, short_status: 'ready', short_note: r.note });
+    } catch (e) {
+      await this.patchClip(cur, { short_status: 'failed', short_note: (e as Error).message });
+      this.banner('warn', `Could not make the Short for "${title}": ${(e as Error).message}`);
+    }
+  }
+
+  /** Claude's title, description and layout for a manual clip, when it can be asked. */
+  private async describeManual(row: ClipRow): Promise<{ text: ShortText | null; style: ShortStyle | null }> {
+    const s = this.d.settings();
+    const judge = this.d.judge();
+    const none = { text: null, style: null };
+    if (!judge) return none;
+    if (this.judgePaused && !(this.judgePaused.until && this.d.clock.now() >= this.judgePaused.until)) return none;
+    if (s.spendCapUsd > 0 && row.session_id === this.sessionId && this.sessionCost >= s.spendCapUsd) return none;
+    try {
+      const r = await judge.describe(row.start_ts, row.end_ts, s.model);
+      if (!r) return none;
+      if (row.session_id === this.sessionId) { this.sessionCost += r.costUsd; this.pushStatus(); }
+      await this.save(this.d.db.addSessionCost(row.session_id, r.costUsd));
+      log.info(`Claude described a manual clip for $${r.costUsd.toFixed(5)}: ${r.text.title}`);
+      return { text: r.text.title ? r.text : null, style: r.style };
+    } catch (e) {
+      log.warn(`Could not ask Claude to describe the manual clip: ${(e as Error).message}`);
+      return none;
+    }
+  }
+
+  /**
+   * Makes a clip's Short again from its saved layout and captions, with its
+   * current title (after a rename or a trim). Writes a new file so a Short
+   * that is open in the player doesn't block it.
+   */
+  remakeShort(id: string): Promise<{ ok: boolean; error?: string }> {
+    const job = this.shorting.then(async () => {
+      const row = await this.d.db.getClip(id);
+      if (!row || row.status === 'deleted') return { ok: false, error: 'Clip not found' };
+      const s = this.d.settings();
+      const cur = await this.patchClip(row, { short_status: 'making', short_note: null });
+      try {
+        const r = await makeShort({ ffmpegPath: s.ffmpegPath, ffprobePath: s.ffprobePath }, row.path, shortPathFor(row.path, this.d.clock.now()), row.short_style ?? DEFAULT_STYLE, row.title, row.captions ?? []);
+        if (row.short_path && row.short_path !== r.path) { try { rmSync(row.short_path, { force: true }); } catch { /* still open; harmless */ } }
+        await this.patchClip(cur, { short_path: r.path, short_status: 'ready', short_note: r.note });
+        return { ok: true };
+      } catch (e) {
+        await this.patchClip(cur, { short_status: 'failed', short_note: (e as Error).message });
+        return { ok: false, error: (e as Error).message };
+      }
+    });
+    this.shorting = job.then(() => undefined, () => undefined);
+    return job;
+  }
+
+  /** Saves a change to a clip and tells the Clips page. */
+  private async patchClip(row: ClipRow, patch: ClipPatch): Promise<ClipRow> {
+    let next: ClipRow = { ...row, ...patch };
+    try { next = (await this.d.db.updateClip(row.id, patch)) ?? next; } catch (e) { await this.save(Promise.reject(e)); }
+    this.emit('clip:updated', next);
+    return next;
   }
 
   /** Database writes never stop clipping: a failure is logged and shown once. */

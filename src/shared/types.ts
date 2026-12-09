@@ -41,6 +41,7 @@ export interface AppSettings {
   youtubeLink: string;            // link mode: channel (https://www.youtube.com/@name) or live video link
   ytDlpPath: string;              // "yt-dlp" if on PATH
   setupVersion: number;           // 2 = link-mode Setup page (OBS hidden)
+  makeShorts: boolean;            // also export each clip as a 9:16 YouTube Short with captions
 }
 
 export type ObsConnState = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -63,7 +64,28 @@ export interface Candidate {
   kind: 'trigger' | 'sweep';
 }
 
-export interface Decision {
+/** How a 16:9 clip is turned into a 9:16 Short. Boxes and positions are 0..1 of the frame. */
+export interface ShortStyle {
+  /** crop: cut a 9:16 slice around crop_x. fit: whole frame on a blurred background. stack: facecam on top, gameplay below. */
+  layout: 'crop' | 'fit' | 'stack';
+  /** Horizontal centre of the action, 0 = left edge, 1 = right edge. */
+  crop_x: number;
+  /** The streamer's webcam, for the stack layout (all 0 when there is none). */
+  facecam: { x: number; y: number; w: number; h: number };
+}
+
+/** Text of a Short: what goes in YouTube's title and description boxes. */
+export interface ShortText {
+  title: string;
+  /** One or two sentences and 3 to 5 hashtags. */
+  description: string;
+}
+
+/** One caption line, in seconds from the start of the clip. */
+export interface CaptionLine { s: number; text: string; }
+
+export interface Decision extends ShortStyle {
+  description: string;
   is_highlight: boolean;
   score: number;
   start_s: number;
@@ -86,6 +108,16 @@ export interface ClipRow {
   score: number | null;
   status: 'new' | 'kept' | 'deleted';
   feedback: number | null;
+  /** YouTube description with hashtags, written by Claude (null without an API key). */
+  description?: string | null;
+  /** The 9:16 Short next to the 16:9 clip. */
+  short_path?: string | null;
+  short_status?: 'making' | 'ready' | 'failed' | 'off' | null;
+  /** Why making the Short failed, or which layout it used. */
+  short_note?: string | null;
+  short_style?: ShortStyle | null;
+  /** Speech in the clip (from Whisper), kept so a trimmed or renamed clip gets its captions back. */
+  captions?: CaptionLine[] | null;
 }
 
 export interface SessionRow {
@@ -169,7 +201,9 @@ export interface ClipperApi {
   listSessions(): Promise<SessionRow[]>;
   /** Of the auto clips you reviewed (kept or deleted), how many you kept. */
   keepRate(sessionId?: string): Promise<{ auto: number; kept: number; rate: number }>;
-  updateClip(id: string, patch: { title?: string; status?: ClipRow['status']; feedback?: number | null }): Promise<ClipRow | null>;
+  updateClip(id: string, patch: { title?: string; description?: string; status?: ClipRow['status']; feedback?: number | null }): Promise<ClipRow | null>;
+  /** Makes the 9:16 Short again, e.g. after a rename (uses the current title). */
+  remakeShort(id: string): Promise<{ ok: boolean; error?: string }>;
   trimClip(id: string, startS: number, endS: number): Promise<{ ok: boolean; error?: string; clip?: ClipRow }>;
   revealClip(id: string): Promise<void>;
   models(): Promise<ModelInfo[]>;
@@ -188,5 +222,6 @@ export interface ClipperApi {
   on(channel: 'moments', cb: (m: Moment[]) => void): () => void;
   on(channel: 'signal', cb: (t: SignalTick) => void): () => void;
   on(channel: 'clip:created', cb: (e: ClipCreatedEvent) => void): () => void;
+  on(channel: 'clip:updated', cb: (e: ClipCreatedEvent) => void): () => void;
   on(channel: 'banner', cb: (msg: { level: 'info' | 'warn' | 'error'; text: string }) => void): () => void;
 }

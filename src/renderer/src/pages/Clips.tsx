@@ -19,7 +19,10 @@ export function ClipsPage() {
   useEffect(() => {
     void api.listSessions().then(setSessions);
     void reload('');
-    return api.on('clip:created', () => void reload());
+    const offCreated = api.on('clip:created', () => void reload());
+    // A clip's Short, title or description arrives a little after the clip itself.
+    const offUpdated = api.on('clip:updated', ({ clip }) => setClips((x) => x.map((c) => (c.id === clip.id ? clip : c))));
+    return () => { offCreated(); offUpdated(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -52,6 +55,8 @@ export function ClipsPage() {
                 <div className="muted">
                   {fmtTime(c.start_ts)} · {Math.round((c.end_ts - c.start_ts) / 1000)} s
                   {c.score != null && ` · ${c.score}`}
+                  {c.short_status === 'ready' && ' · Short'}
+                  {c.short_status === 'making' && ' · making Short…'}
                   {c.status === 'kept' && ' · kept'}
                   {c.feedback === 1 && ' · 👍'}{c.feedback === -1 && ' · 👎'}
                 </div>
@@ -72,6 +77,24 @@ function ClipDetail({ clip, version, onPatch, onTrimmed }: {
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const [title, setTitle] = useState(clip.title);
+  const [desc, setDesc] = useState(clip.description ?? '');
+  const [view, setView] = useState<'short' | 'original'>(clip.short_status === 'ready' ? 'short' : 'original');
+  const [copied, setCopied] = useState<string | null>(null);
+  const [remaking, setRemaking] = useState(false);
+  // Claude's title and description can arrive after the clip opens; take them unless you are editing.
+  useEffect(() => setTitle(clip.title), [clip.title]);
+  useEffect(() => setDesc(clip.description ?? ''), [clip.description]);
+  useEffect(() => { if (clip.short_status === 'ready') setView('short'); }, [clip.short_status]);
+  const showShort = view === 'short' && clip.short_status === 'ready' && !!clip.short_path;
+  const copy = async (what: string, text: string) => {
+    try { await navigator.clipboard.writeText(text); setCopied(what); setTimeout(() => setCopied(null), 1500); } catch { setErr('Could not copy to the clipboard.'); }
+  };
+  const remake = async () => {
+    setRemaking(true); setErr(null);
+    const r = await api.remakeShort(clip.id);
+    setRemaking(false);
+    if (!r.ok) setErr(r.error ?? 'Could not make the Short');
+  };
   const [inS, setIn] = useState<number | null>(null);
   const [outS, setOut] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -88,18 +111,42 @@ function ClipDetail({ clip, version, onPatch, onTrimmed }: {
 
   return (
     <div className="card">
-      <video ref={video} src={fileUrl(clip.path, version)} controls autoPlay={false} />
+      {clip.short_status && clip.short_status !== 'off' && (
+        <div className="row" style={{ marginBottom: 8 }}>
+          <button className={view === 'short' ? 'primary' : ''} onClick={() => setView('short')} disabled={clip.short_status !== 'ready'}>Short (9:16)</button>
+          <button className={view === 'original' ? 'primary' : ''} onClick={() => setView('original')}>Original (16:9)</button>
+          {clip.short_status === 'making' && <span className="muted">Making the Short…</span>}
+          {clip.short_status === 'failed' && <span style={{ color: 'var(--bad)' }}>Could not make the Short: {clip.short_note}</span>}
+        </div>
+      )}
+      {showShort
+        ? <video key="short" src={fileUrl(clip.short_path!, version)} controls autoPlay={false} style={{ display: 'block', margin: '0 auto', height: '62vh', width: 'auto', maxWidth: '100%' }} />
+        : <video key="original" ref={video} src={fileUrl(clip.path, version)} controls autoPlay={false} />}
+      {showShort && clip.short_note && <p className="muted" style={{ marginTop: 6 }}>Layout: {clip.short_note}</p>}
       <label>Title</label>
       <div className="row">
         <input value={title} onChange={(e) => setTitle(e.target.value)} style={{ flex: 1, width: 'auto' }} />
         <button onClick={() => onPatch(clip.id, { title })} disabled={title === clip.title}>Rename</button>
+        <button onClick={() => copy('title', title)}>{copied === 'title' ? 'Copied' : 'Copy'}</button>
       </div>
+      <label>Description</label>
+      <textarea value={desc} onChange={(e) => setDesc(e.target.value)} rows={4} style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical' }}
+        placeholder={clip.short_status === 'making' ? 'Claude is writing the description…' : 'No description yet. Add a Claude API key on the Setup page to get one.'} />
+      <div className="row">
+        <button onClick={() => onPatch(clip.id, { description: desc })} disabled={desc === (clip.description ?? '')}>Save description</button>
+        <button onClick={() => copy('desc', desc)} disabled={!desc}>{copied === 'desc' ? 'Copied' : 'Copy description'}</button>
+        {clip.short_status && clip.short_status !== 'off' && clip.short_status !== 'making' && (
+          <button onClick={remake} disabled={remaking} title="Make the Short again with the current title">{remaking ? 'Making…' : 'Remake Short'}</button>
+        )}
+      </div>
+      {!showShort && <>
       <label>Trim ({len.toFixed(1)} s)</label>
       <div className="row">
         <button onClick={() => setIn(video.current?.currentTime ?? 0)}>Set start{inS != null ? ` (${inS.toFixed(1)} s)` : ''}</button>
         <button onClick={() => setOut(video.current?.currentTime ?? len)}>Set end{outS != null ? ` (${outS.toFixed(1)} s)` : ''}</button>
         <button className="primary" disabled={busy || (inS == null && outS == null)} onClick={trim}>{busy ? 'Trimming…' : 'Trim'}</button>
       </div>
+      </>}
       {err && <p style={{ color: 'var(--bad)' }}>{err}</p>}
       <div className="row" style={{ marginTop: 14 }}>
         <button onClick={() => onPatch(clip.id, { status: 'kept' })} disabled={clip.status === 'kept'}>Keep</button>

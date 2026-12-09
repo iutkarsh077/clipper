@@ -1,8 +1,17 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import type { Candidate, Decision } from '@shared/types';
+import type { Candidate, Decision, ShortStyle, ShortText } from '@shared/types';
 import { modelInfo } from '@shared/models';
 import type { SignalStore } from '../signals/SignalStore';
+
+/** How Claude lays out the 9:16 Short and writes its text (shared by both prompts). */
+export const SHORT_RULES = `Each clip is also posted as a vertical 9:16 YouTube Short. Choose its layout from the frames:
+- layout "stack" when the streamer's webcam (facecam) is visible: the webcam goes on top, the gameplay below. Set facecam to the webcam's box, x/y/w/h as fractions 0-1 of the frame from the top-left corner.
+- layout "crop" when the action stays in one part of the screen: set crop_x to the horizontal centre of the action (0 = left edge, 1 = right edge, 0.5 = middle).
+- layout "fit" when the whole wide frame matters (a wide scene, text across the screen), or when you are unsure.
+Set facecam to all 0 unless the layout is "stack", and crop_x to 0.5 when it does not matter.
+title: the Short's title, punchy, max 70 characters, no hashtags, no quotes.
+description: one or two sentences for YouTube's description box that tell what happens without spoiling the ending, then a new line with 3 to 5 relevant hashtags, the last one #shorts.`;
 
 export const SYSTEM_PROMPT = `You pick short highlight clips from a live gameplay stream for YouTube Shorts and social posts.
 A highlight is: a funny moment, an impressive play, a big fail, a strong reaction from the
@@ -12,8 +21,29 @@ Return is_highlight=false unless a viewer who missed it would want to watch it.
 Choose start_s a few seconds before the build-up and end_s just after the reaction ends.
 Clips are 20-60 s long. Use only times inside the window.
 score is 0-100: how much a viewer who missed it would want to watch it.
-title is a short, punchy clip title (max 70 characters). reason says what happens and when, citing times.
-Chat timestamps are already shifted back by the stream latency, so they line up with frames and speech.`;
+reason says what happens and when, citing times.
+Chat timestamps are already shifted back by the stream latency, so they line up with frames and speech.
+
+${SHORT_RULES}`;
+
+export const DESCRIBE_PROMPT = `You prepare a clip from a live gameplay stream for YouTube Shorts. You get frames and the streamer's speech from the clip.
+
+${SHORT_RULES}`;
+
+const FACECAM_SCHEMA = {
+  type: 'object',
+  properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' } },
+  required: ['x', 'y', 'w', 'h'],
+  additionalProperties: false,
+} as const;
+
+const SHORT_PROPS = {
+  title: { type: 'string' },
+  description: { type: 'string' },
+  layout: { type: 'string', enum: ['crop', 'fit', 'stack'] },
+  crop_x: { type: 'number' },
+  facecam: FACECAM_SCHEMA,
+} as const;
 
 // Structured outputs: every object needs additionalProperties:false; no numeric min/max.
 export const DECISION_SCHEMA = {
@@ -24,12 +54,29 @@ export const DECISION_SCHEMA = {
     start_s: { type: 'number' },
     end_s: { type: 'number' },
     category: { type: 'string', enum: ['funny', 'play', 'fail', 'reaction', 'chat', 'other'] },
-    title: { type: 'string' },
     reason: { type: 'string' },
+    ...SHORT_PROPS,
   },
-  required: ['is_highlight', 'score', 'start_s', 'end_s', 'category', 'title', 'reason'],
+  required: ['is_highlight', 'score', 'start_s', 'end_s', 'category', 'reason', 'title', 'description', 'layout', 'crop_x', 'facecam'],
   additionalProperties: false,
 } as const;
+
+/** Manual clips: only the Short's text and layout. */
+export const DESCRIBE_SCHEMA = {
+  type: 'object',
+  properties: { ...SHORT_PROPS },
+  required: ['title', 'description', 'layout', 'crop_x', 'facecam'],
+  additionalProperties: false,
+} as const;
+
+const ShortZ = {
+  title: z.string(),
+  description: z.string(),
+  layout: z.enum(['crop', 'fit', 'stack']),
+  crop_x: z.number(),
+  facecam: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }),
+};
+const DescribeZ = z.object(ShortZ);
 
 const DecisionZ = z.object({
   is_highlight: z.boolean(),
@@ -37,8 +84,8 @@ const DecisionZ = z.object({
   start_s: z.number(),
   end_s: z.number(),
   category: z.enum(['funny', 'play', 'fail', 'reaction', 'chat', 'other']),
-  title: z.string(),
   reason: z.string(),
+  ...ShortZ,
 });
 
 export const FRAMES_PER_WINDOW = 15;
@@ -59,8 +106,35 @@ export function sanitizeDecision(d: Decision, windowS: number): Decision {
     end = Math.min(windowS, start + MIN_CLIP_S);
     start = Math.max(0, end - MIN_CLIP_S);
   }
-  return { ...d, score, start_s: round1(start), end_s: round1(end), title: d.title.trim().slice(0, 100) || 'Highlight' };
+  return { ...d, ...sanitizeShort(d), score, start_s: round1(start), end_s: round1(end), title: d.title.trim().slice(0, 100) || 'Highlight' };
 }
+
+const clamp01 = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0);
+
+/** The layout a Short gets when Claude can't be asked: the whole frame on a blurred background. */
+export const DEFAULT_STYLE: ShortStyle = { layout: 'fit', crop_x: 0.5, facecam: { x: 0, y: 0, w: 0, h: 0 } };
+
+/**
+ * Keeps Claude's layout usable: positions inside the frame, a facecam box
+ * big enough to show (else the stack layout falls back to crop), and a
+ * description without stray whitespace.
+ */
+export function sanitizeShort<T extends ShortStyle & ShortText>(d: T): ShortStyle & ShortText {
+  let { x, y, w, h } = d.facecam ?? DEFAULT_STYLE.facecam;
+  x = clamp01(x); y = clamp01(y);
+  w = Math.min(clamp01(w), 1 - x); h = Math.min(clamp01(h), 1 - y);
+  const faceOk = w >= 0.05 && h >= 0.05;
+  const layout = d.layout === 'stack' && !faceOk ? 'crop' : (['crop', 'fit', 'stack'] as const).includes(d.layout) ? d.layout : 'fit';
+  return {
+    layout,
+    crop_x: Number.isFinite(d.crop_x) ? clamp01(d.crop_x) : 0.5,
+    facecam: layout === 'stack' ? { x: round3(x), y: round3(y), w: round3(w), h: round3(h) } : { x: 0, y: 0, w: 0, h: 0 },
+    title: d.title.replace(/[\r\n]+/g, ' ').trim().slice(0, 100),
+    description: d.description.trim().slice(0, 1000),
+  };
+}
+
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
@@ -170,6 +244,11 @@ export class HighlightJudge {
     return body;
   }
 
+  /** Title, description and layout for a manual clip; null when there is nothing to show Claude. */
+  describe(clipStart: number, clipEnd: number, model: string): Promise<DescribeResult | null> {
+    return describeClip(this.client, this.store, clipStart, clipEnd, model);
+  }
+
   async judge(c: Candidate, model: string): Promise<JudgeResult> {
     const windowS = (c.windowEnd - c.windowStart) / 1000;
     let res: Anthropic.Beta.BetaMessage;
@@ -180,7 +259,7 @@ export class HighlightJudge {
     }
     const usage: Usage = res.usage;
     const costUsd = costOf(res.model ?? model, usage);
-    const noHighlight = (reason: string): Decision => ({ is_highlight: false, score: 0, start_s: 0, end_s: Math.min(windowS, MIN_CLIP_S), category: 'other', title: '', reason });
+    const noHighlight = (reason: string): Decision => ({ is_highlight: false, score: 0, start_s: 0, end_s: Math.min(windowS, MIN_CLIP_S), category: 'other', title: '', reason, description: '', ...DEFAULT_STYLE });
     if (res.stop_reason === 'refusal') {
       return { decision: noHighlight(`Claude declined to judge this window (${res.stop_details?.category ?? 'no category'}).`), refused: true, usage, costUsd, model: res.model };
     }
@@ -193,6 +272,53 @@ export class HighlightJudge {
     }
     return { decision: sanitizeDecision(parsed, windowS), refused: false, usage, costUsd, model: res.model };
   }
+}
+
+export const FRAMES_PER_DESCRIBE = 6;
+
+export interface DescribeResult {
+  text: ShortText;
+  style: ShortStyle;
+  usage: Usage;
+  costUsd: number;
+}
+
+/** Frames and speech of a finished clip, for DESCRIBE_PROMPT. Null when there is nothing to look at. */
+export function buildDescribeContent(clipStart: number, clipEnd: number, store: SignalStore): Anthropic.Beta.BetaContentBlockParam[] | null {
+  const frames = store.sampleFrames(clipStart, clipEnd, FRAMES_PER_DESCRIBE);
+  const transcript = store.transcriptBetween(clipStart, clipEnd);
+  if (!frames.length && !transcript.length) return null;
+  const content: Anthropic.Beta.BetaContentBlockParam[] = [{ type: 'text', text: `Clip: ${Math.round((clipEnd - clipStart) / 1000)} s. Times are seconds from the clip start.` }];
+  for (const f of frames) {
+    content.push({ type: 'text', text: `[frame t=${fmtT(f.ts - clipStart)}s]` });
+    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: f.jpegBase64 } });
+  }
+  if (!frames.length) content.push({ type: 'text', text: '(no frames: use layout "fit")' });
+  content.push({ type: 'text', text: 'Streamer speech:\n' + (transcript.map((l) => `[${fmtT(l.ts - clipStart)}s] ${l.text}`).join('\n') || '(none)') });
+  return content;
+}
+
+/** Writes the Short's title, description and layout for a clip Claude didn't pick (a manual clip). */
+export async function describeClip(client: MessagesClient, store: SignalStore, clipStart: number, clipEnd: number, model: string): Promise<DescribeResult | null> {
+  const content = buildDescribeContent(clipStart, clipEnd, store);
+  if (!content) return null;
+  const body: Anthropic.Beta.MessageCreateParamsNonStreaming = {
+    model,
+    max_tokens: 2048,
+    system: [{ type: 'text', text: DESCRIBE_PROMPT }],
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: DESCRIBE_SCHEMA as unknown as Record<string, unknown> } },
+    messages: [{ role: 'user', content }],
+  };
+  let res: Anthropic.Beta.BetaMessage;
+  try { res = await client.beta.messages.create(body); } catch (e) { throw classify(e); }
+  const usage: Usage = res.usage;
+  const costUsd = costOf(res.model ?? model, usage);
+  if (res.stop_reason === 'refusal') return null;
+  const text = res.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('');
+  let parsed: z.infer<typeof DescribeZ>;
+  try { parsed = DescribeZ.parse(JSON.parse(text)); } catch { return { text: { title: '', description: '' }, style: DEFAULT_STYLE, usage, costUsd }; }
+  const sh = sanitizeShort(parsed);
+  return { text: { title: sh.title, description: sh.description }, style: { layout: sh.layout, crop_x: sh.crop_x, facecam: sh.facecam }, usage, costUsd };
 }
 
 export function classify(e: unknown): JudgeError {

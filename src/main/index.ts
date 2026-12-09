@@ -105,6 +105,7 @@ app.whenReady().then(async () => {
   sessions.on('status-changed', () => send('status', snapshot()));
   sessions.on('banner', (b) => send('banner', b));
   sessions.on('moments', (m) => send('moments', m));
+  sessions.on('clip:updated', (row: ClipRow) => send('clip:updated', { clip: row }));
   sessions.on('clip', (row: ClipRow) => {
     send('clip:created', { clip: row });
     if (Notification.isSupported()) new Notification({ title: 'Clip saved', body: row.title }).show();
@@ -191,24 +192,31 @@ app.whenReady().then(async () => {
   ipcMain.handle('clips:list', (_e, sessionId?: string) => db.listClips(sessionId || undefined));
   ipcMain.handle('sessions:list', () => db.listSessions());
   ipcMain.handle('clips:keepRate', (_e, sessionId?: string) => db.keepRate(sessionId || undefined));
-  ipcMain.handle('clip:update', async (_e, id: string, patch: { title?: string; status?: ClipRow['status']; feedback?: number | null }) => {
-    // The renderer may change only these three fields (never a file path).
-    const safe: { title?: string; status?: ClipRow['status']; feedback?: number | null } = {};
+  ipcMain.handle('clip:update', async (_e, id: string, patch: { title?: string; description?: string; status?: ClipRow['status']; feedback?: number | null }) => {
+    // The renderer may change only these fields (never a file path).
+    const safe: { title?: string; description?: string; status?: ClipRow['status']; feedback?: number | null } = {};
     if (typeof patch.title === 'string') safe.title = patch.title.slice(0, 200);
+    if (typeof patch.description === 'string') safe.description = patch.description.slice(0, 5000);
     if (patch.status === 'new' || patch.status === 'kept' || patch.status === 'deleted') safe.status = patch.status;
     if (patch.feedback === null || patch.feedback === 1 || patch.feedback === -1) safe.feedback = patch.feedback;
     const row = (await db.updateClip(id, safe)) ?? null;
-    if (row && safe.status === 'deleted') for (const f of [row.path, row.thumb_path]) if (f) { try { rmSync(f, { force: true }); } catch (e) { log.warn(`Could not delete ${f}: ${e}`); } }
+    if (row && safe.status === 'deleted') for (const f of [row.path, row.thumb_path, row.short_path]) if (f) { try { rmSync(f, { force: true }); } catch (e) { log.warn(`Could not delete ${f}: ${e}`); } }
     return row;
   });
   ipcMain.handle('clip:trim', async (_e, id: string, startS: number, endS: number) => {
     const row = await db.getClip(id);
     if (!row) return { ok: false, error: 'Clip not found' };
     try {
-      const t = await trimClip(settings.get().ffmpegPath, row, Number(startS), Number(endS));
-      return { ok: true, clip: await db.updateClip(id, t) };
+      const a = Number(startS), b = Number(endS);
+      const t = await trimClip(settings.get().ffmpegPath, row, a, b);
+      // Captions move with the new start; the Short is made again from the trimmed clip.
+      const captions = row.captions?.map((c) => ({ s: Math.round((c.s - Math.max(0, a)) * 100) / 100, text: c.text })).filter((c) => c.s < b - a) ?? null;
+      const clip = await db.updateClip(id, { ...t, captions });
+      if (row.short_status && row.short_status !== 'off') void sessions.remakeShort(id);
+      return { ok: true, clip };
     } catch (e) { return { ok: false, error: (e as Error).message }; }
   });
+  ipcMain.handle('clip:remakeShort', (_e, id: string) => sessions.remakeShort(String(id)));
   ipcMain.handle('clip:reveal', async (_e, id: string) => { const row = await db.getClip(id); if (row) shell.showItemInFolder(row.path); });
   ipcMain.handle('models', () => MODELS);
   ipcMain.handle('link:check', async (_e, input: string) => {

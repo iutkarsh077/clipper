@@ -31,6 +31,7 @@ export function defaultSettings(home: string, tempDir: string): AppSettings {
     youtubeLink: '',
     ytDlpPath: 'yt-dlp',
     setupVersion: 2,
+    makeShorts: true,
   };
 }
 

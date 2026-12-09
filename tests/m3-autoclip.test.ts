@@ -15,7 +15,7 @@ function scriptedJudge(replies: Reply[], calls: Anthropic.Beta.MessageCreatePara
     const client: MessagesClient = {
       beta: { messages: { create: async (body) => {
         calls.push(body);
-        const r = replies.shift() ?? { is_highlight: false, score: 0, start_s: 0, end_s: 10, category: 'other', title: '', reason: 'nothing' };
+        const r = replies.shift() ?? { is_highlight: false, score: 0, start_s: 0, end_s: 10, category: 'other', title: '', reason: 'nothing', description: 'A test clip.\n#gaming #shorts', layout: 'fit', crop_x: 0.5, facecam: { x: 0, y: 0, w: 0, h: 0 } };
         if (r instanceof Error) throw r;
         return {
           id: `msg_${calls.length}`, type: 'message', role: 'assistant', model: body.model, stop_reason: 'end_turn', stop_sequence: null,
@@ -43,7 +43,7 @@ async function play(app: Awaited<ReturnType<typeof makeApp>>, seconds: number, s
   }
 }
 
-const highlight: Decision = { is_highlight: true, score: 91, start_s: 35, end_s: 55, category: 'funny', title: 'The chair broke mid-sentence', reason: 'Chair collapses at 44 s, chat explodes.' };
+const highlight: Decision = { is_highlight: true, score: 91, start_s: 35, end_s: 55, category: 'funny', title: 'The chair broke mid-sentence', reason: 'Chair collapses at 44 s, chat explodes.', description: 'A test clip.\n#gaming #shorts', layout: 'fit', crop_x: 0.5, facecam: { x: 0, y: 0, w: 0, h: 0 } };
 
 describe('M3: trigger -> Claude -> clip', () => {
   it('cuts the clip Claude picked, at the times Claude chose, and records cost and decision', async () => {
@@ -79,6 +79,29 @@ describe('M3: trigger -> Claude -> clip', () => {
     expect(start).toBeLessThan(clip.start_ts);
     await app.close();
   });
+
+  it("turns the clip into a 9:16 Short with the judge's own title, description and layout (no extra request)", async () => {
+    const calls: Anthropic.Beta.MessageCreateParamsNonStreaming[] = [];
+    const pick: Decision = { ...highlight, layout: 'crop', crop_x: 0.3, description: 'The chair gave up at the worst moment.\n#gaming #fail #shorts' };
+    const app = await makeApp({ judge: scriptedJudge([pick], calls), settings: { makeShorts: true } });
+    app.sessions.shortWaitMs = 0;
+    app.server.startStream();
+    await waitFor(() => app.sessions.sessionId !== null);
+    const sid = app.sessions.sessionId!;
+    await play(app, 52, 30);
+    await waitFor(async () => (await app.db.listClips(sid))[0]?.short_status === 'ready', 90_000);
+    const clip = (await app.db.listClips(sid))[0];
+    expect(clip).toMatchObject({
+      title: 'The chair broke mid-sentence',
+      description: 'The chair gave up at the worst moment.\n#gaming #fail #shorts',
+      short_style: { layout: 'crop', crop_x: 0.3 },
+      short_note: 'cropped to the action',
+    });
+    expect(existsSync(clip.short_path!)).toBe(true);
+    expect(existsSync(clip.path)).toBe(true); // the 16:9 clip stays
+    expect(calls).toHaveLength(1);
+    await app.close();
+  }, 150_000);
 
   it('does not cut when Claude scores below your threshold', async () => {
     const calls: Anthropic.Beta.MessageCreateParamsNonStreaming[] = [];

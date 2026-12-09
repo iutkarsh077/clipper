@@ -241,7 +241,7 @@ describe('link mode end to end (real ffmpeg, real time)', () => {
     const pair = await connectedPair();
     const clock = systemClock;
     const settings: AppSettings = {
-      ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), micDevice: '', recordSignals: false,
+      ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), micDevice: '', recordSignals: false, makeShorts: false,
       sourceMode: 'link', youtubeLink: 'https://www.youtube.com/@test', triggerThreshold: 0.25,
     };
     const db = memoryStore();
@@ -261,7 +261,7 @@ describe('link mode end to end (real ffmpeg, real time)', () => {
       link: settings.youtubeLink, ytDlpPath: 'yt-dlp', ffmpegPath: 'ffmpeg', whisperPath: 'whisper-cli', whisperModelPath: '', workDir: join(dir, 'link'),
     }, { check, inputArgs: (url) => ['-re', '-i', url], chat: false, pollMs: 60_000, retryMs: 100 });
     const judged: Candidate[] = [];
-    const decision: Decision = { is_highlight: true, score: 90, start_s: 43, end_s: 52, category: 'reaction', title: 'Loud moment', reason: 'spike' };
+    const decision: Decision = { is_highlight: true, score: 90, start_s: 43, end_s: 52, category: 'reaction', title: 'Loud moment', reason: 'spike', description: 'A test clip.\n#gaming #shorts', layout: 'fit', crop_x: 0.5, facecam: { x: 0, y: 0, w: 0, h: 0 } };
     const judge = {
       judge: async (c: Candidate) => { judged.push(c); return { decision, refused: false, usage: { input_tokens: 1, output_tokens: 1 }, costUsd: 0, model: 'm' }; },
     } as unknown as HighlightJudge;
@@ -337,7 +337,7 @@ describe('link mode: chat, signals and switching streams', () => {
     const fake = fakeChatYtDlp(dir);
     const pair = await connectedPair();
     const clock = systemClock;
-    const settings: AppSettings = { ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), recordSignals: false, sourceMode: 'link', youtubeLink: 'https://www.youtube.com/@first', ytDlpPath: fake };
+    const settings: AppSettings = { ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), recordSignals: false, makeShorts: false, sourceMode: 'link', youtubeLink: 'https://www.youtube.com/@first', ytDlpPath: fake };
     const db = memoryStore();
     const store = new SignalStore(clock);
     const trigger = new TriggerEngine(store, clock, { threshold: 0.6, sweeps: false });
@@ -495,7 +495,7 @@ describe('link mode: Start/Stop, moments on the Live page, and clip length', () 
     const fixture = shortLive(dir);
     const pair = await connectedPair();
     const clock = systemClock;
-    const settings: AppSettings = { ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), recordSignals: false, sourceMode: 'link', youtubeLink: 'https://www.youtube.com/@first', triggerThreshold: 0, scoreThreshold: 40, spendCapUsd: 0 };
+    const settings: AppSettings = { ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), recordSignals: false, makeShorts: false, sourceMode: 'link', youtubeLink: 'https://www.youtube.com/@first', triggerThreshold: 0, scoreThreshold: 40, spendCapUsd: 0 };
     const db = memoryStore();
     const store = new SignalStore(clock);
     const trigger = new TriggerEngine(store, clock, { threshold: 0, sweeps: false });
@@ -515,7 +515,7 @@ describe('link mode: Start/Stop, moments on the Live page, and clip length', () 
   }
 
   it('a moment Claude scores at your setting is clipped even if Claude calls it no highlight, and it shows why', async () => {
-    const decision: Decision = { is_highlight: false, score: 50, start_s: 40, end_s: 44, category: 'other', title: 'Close call', reason: 'Not much happens at 40 s.' };
+    const decision: Decision = { is_highlight: false, score: 50, start_s: 40, end_s: 44, category: 'other', title: 'Close call', reason: 'Not much happens at 40 s.', description: 'A test clip.\n#gaming #shorts', layout: 'fit', crop_x: 0.5, facecam: { x: 0, y: 0, w: 0, h: 0 } };
     const judge = { judge: async () => ({ decision, refused: false, usage: { input_tokens: 1, output_tokens: 1 }, costUsd: 0.001, model: 'm' }) } as unknown as HighlightJudge;
     const r = await rig(judge);
     await r.sessions.applyMode();

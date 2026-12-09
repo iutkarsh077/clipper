@@ -27,7 +27,7 @@ export async function makeApp(opts: { judge?: HighlightJudge | null | ((store: S
     return p;
   };
   const clock = new FakeClock(Date.UTC(2026, 11, 7, 12, 50, 0));
-  const settings: AppSettings = { ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), micDevice: '', recordSignals: true, ...opts.settings };
+  const settings: AppSettings = { ...defaultSettings(dir, dir), clipsDir: join(dir, 'clips'), micDevice: '', recordSignals: true, makeShorts: false, ...opts.settings };
   const db = memoryStore();
   const store = new SignalStore(clock);
   const trigger = new TriggerEngine(store, clock, { threshold: 0.6, sweeps: true });

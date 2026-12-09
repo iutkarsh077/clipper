@@ -21,7 +21,7 @@ function filledStore() {
   return store;
 }
 
-const decision: Decision = { is_highlight: true, score: 88, start_s: 32, end_s: 55, category: 'reaction', title: 'He did NOT see that coming', reason: 'Jump scare at 40 s, chat explodes at 41 s.' };
+const decision: Decision = { is_highlight: true, score: 88, start_s: 32, end_s: 55, category: 'reaction', title: 'He did NOT see that coming', reason: 'Jump scare at 40 s, chat explodes at 41 s.', description: 'A test clip.\n#gaming #shorts', layout: 'fit', crop_x: 0.5, facecam: { x: 0, y: 0, w: 0, h: 0 } };
 
 function stubClient(reply: Partial<Anthropic.Beta.BetaMessage> | Error) {
   const calls: Anthropic.Beta.MessageCreateParamsNonStreaming[] = [];
