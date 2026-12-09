@@ -159,8 +159,11 @@ export class YouTubeChatClient extends EventEmitter {
     while (this.running && this.liveChatId) {
       try {
         if (this.mode === 'stream') {
+          const began = this.clock.now();
           pageToken = await this.streamOnce(pageToken);
           streamFailures = 0;
+          // A stream that ends at once (no chat yet, or a proxy cutting it) must not spin.
+          if (this.clock.now() - began < 1000) await this.sleep(1000);
         } else {
           const r = await this.pollOnce(pageToken);
           pageToken = r.pageToken;

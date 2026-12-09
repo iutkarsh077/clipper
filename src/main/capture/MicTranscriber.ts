@@ -147,8 +147,8 @@ export class MicTranscriber extends EventEmitter {
 
   async stop() {
     const p = this.proc;
-    if (!p) return;
     this.stopping = true;
+    if (!p) { await this.work; return; }
     try { p.stdin?.write('q'); } catch { /* ignore */ }
     await new Promise<void>((res) => {
       const t = setTimeout(() => { p.kill('SIGKILL'); res(); }, 3000);
