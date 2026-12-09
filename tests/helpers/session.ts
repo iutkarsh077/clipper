@@ -16,7 +16,7 @@ import { connectedPair } from './harness';
 import { replayFixture, tempDir } from './fixtures';
 
 /** Wires the real main-process components to the mock OBS server and a real ffmpeg. */
-export async function makeApp(opts: { judge?: HighlightJudge | null; settings?: Partial<AppSettings>; replaySeconds?: number } = {}) {
+export async function makeApp(opts: { judge?: HighlightJudge | null | ((store: SignalStore) => HighlightJudge); settings?: Partial<AppSettings>; replaySeconds?: number } = {}) {
   const pair = await connectedPair();
   const dir = tempDir();
   const fixture = replayFixture(opts.replaySeconds ?? 90);
@@ -35,6 +35,9 @@ export async function makeApp(opts: { judge?: HighlightJudge | null; settings?: 
   const levels = new LevelMeter(pair.obs, store, clock, { mic: 'Mic/Aux', desktop: 'Desktop Audio' });
   const mic = new MicTranscriber(store, clock, { ffmpegPath: 'ffmpeg', whisperPath: 'whisper-cli', whisperModelPath: '', micDevice: '', tempDir: join(dir, 'tmp') });
   const cutter = new ClipCutter(pair.obs, clock, { ffmpegPath: 'ffmpeg', ffprobePath: 'ffprobe', clipsDir: settings.clipsDir, deleteReplayAfterCut: true }, (row) => db.insertClip(row));
-  const sessions = new SessionManager({ obs: pair.obs, clock, store, trigger, frames, levels, mic, cutter, db, settings: () => settings, chat: () => null, judge: () => opts.judge ?? null });
-  return { ...pair, dir, clock, settings, db, store, trigger, cutter, sessions };
+  const judge = typeof opts.judge === 'function' ? opts.judge(store) : opts.judge ?? null;
+  const sessions = new SessionManager({ obs: pair.obs, clock, store, trigger, frames, levels, mic, cutter, db, settings: () => settings, chat: () => null, judge: () => judge });
+  const banners: { level: string; text: string }[] = [];
+  sessions.on('banner', (b: { level: string; text: string }) => banners.push(b));
+  return { ...pair, dir, clock, settings, db, store, trigger, cutter, sessions, banners };
 }

@@ -205,7 +205,12 @@ export class SessionManager extends EventEmitter {
       res = await judge.judge(c, s.model);
     } catch (e) {
       const err = e as JudgeError;
-      this.pauseJudge(err.message, err.kind === 'rate' ? this.d.clock.now() + 60_000 : null);
+      // Rate limits and outages clear on their own; a bad key or empty balance needs you.
+      // Any other error (e.g. a request Claude rejects) skips just this window.
+      if (err.kind === 'rate') this.pauseJudge(err.message, this.d.clock.now() + 60_000);
+      else if (err.kind === 'temporary') this.pauseJudge(err.message, this.d.clock.now() + 30_000);
+      else if (err.kind === 'auth' || err.kind === 'credit') this.pauseJudge(err.message, null);
+      else this.banner('warn', `Skipped one moment: ${err.message}`);
       return;
     }
     this.d.trigger.markJudged(c.windowEnd);

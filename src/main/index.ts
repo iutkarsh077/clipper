@@ -137,7 +137,7 @@ app.whenReady().then(() => {
   ipcMain.handle('obs:check', () => checkObsSettings(obs));
   ipcMain.handle('apikey:set', async (_e, key: string) => {
     const r = await HighlightJudge.checkKey(key.trim());
-    if (r.ok) { secrets.set('anthropicApiKey', key.trim()); judge = null; send('status', snapshot()); }
+    if (r.ok) { secrets.set('anthropicApiKey', key.trim()); judge = null; sessions.resumeJudge(); send('status', snapshot()); }
     return r;
   });
   ipcMain.handle('apikey:clear', () => { secrets.delete('anthropicApiKey'); judge = null; });
@@ -159,8 +159,13 @@ app.whenReady().then(() => {
   ipcMain.handle('clips:list', (_e, sessionId?: string) => db.listClips(sessionId));
   ipcMain.handle('sessions:list', () => db.listSessions());
   ipcMain.handle('clip:update', (_e, id: string, patch: { title?: string; status?: ClipRow['status']; feedback?: number | null }) => {
-    const row = db.updateClip(id, patch) ?? null;
-    if (row && patch.status === 'deleted') { rmSync(row.path, { force: true }); if (row.thumb_path) rmSync(row.thumb_path, { force: true }); }
+    // The renderer may change only these three fields (never a file path).
+    const safe: { title?: string; status?: ClipRow['status']; feedback?: number | null } = {};
+    if (typeof patch.title === 'string') safe.title = patch.title.slice(0, 200);
+    if (patch.status === 'new' || patch.status === 'kept' || patch.status === 'deleted') safe.status = patch.status;
+    if (patch.feedback === null || patch.feedback === 1 || patch.feedback === -1) safe.feedback = patch.feedback;
+    const row = db.updateClip(id, safe) ?? null;
+    if (row && safe.status === 'deleted') { rmSync(row.path, { force: true }); if (row.thumb_path) rmSync(row.thumb_path, { force: true }); }
     return row;
   });
   ipcMain.handle('clip:trim', async (_e, id: string, startS: number, endS: number) => {

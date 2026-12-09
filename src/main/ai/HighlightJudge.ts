@@ -108,7 +108,7 @@ export function buildContent(c: Candidate, store: SignalStore): Anthropic.Beta.B
   return content;
 }
 
-export type JudgeErrorKind = 'auth' | 'rate' | 'credit' | 'other';
+export type JudgeErrorKind = 'auth' | 'rate' | 'credit' | 'temporary' | 'other';
 
 export class JudgeError extends Error {
   constructor(public kind: JudgeErrorKind, message: string) { super(message); }
@@ -198,7 +198,11 @@ export class HighlightJudge {
 export function classify(e: unknown): JudgeError {
   if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) return new JudgeError('auth', 'Claude API key was rejected. Update it in Settings.');
   if (e instanceof Anthropic.RateLimitError) return new JudgeError('rate', 'Claude API rate limit reached; auto-clipping paused for a minute.');
-  if (e instanceof Anthropic.BadRequestError && /credit|billing|balance/i.test(e.message)) return new JudgeError('credit', 'Your Claude API credit balance is too low. Add credit in the Claude Console.');
+  if (e instanceof Anthropic.PaymentRequiredError || (e instanceof Anthropic.BadRequestError && /credit|billing|balance/i.test(e.message))) return new JudgeError('credit', 'Your Claude API credit balance is too low. Add credit in the Claude Console.');
+  if (e instanceof Anthropic.APIConnectionError) return new JudgeError('temporary', 'Could not reach the Claude API; trying again in 30 s.');
+  if (e instanceof Anthropic.InternalServerError || (e instanceof Anthropic.APIError && (e.status === 529 || (e.status ?? 0) >= 500))) {
+    return new JudgeError('temporary', 'The Claude API is busy right now; trying again in 30 s.');
+  }
   if (e instanceof Anthropic.APIError) return new JudgeError('other', `Claude API error ${e.status ?? ''}: ${e.message}`);
   return new JudgeError('other', String((e as Error)?.message ?? e));
 }
