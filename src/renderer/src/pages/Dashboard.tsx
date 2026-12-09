@@ -1,0 +1,112 @@
+import { useEffect, useState } from 'react';
+import type { AppSettings, ClipRow, ModelInfo, SignalTick, StatusSnapshot } from '@shared/types';
+import { api, fileUrl, fmtTime, fmtUsd } from '../lib';
+import { SignalChart } from '../components/SignalChart';
+
+function Pill({ state, label, detail }: { state: 'ok' | 'warn' | 'bad' | 'off'; label: string; detail?: string }) {
+  return <span className="pill" title={detail}><span className={`dot ${state === 'off' ? '' : state}`} />{label}</span>;
+}
+
+export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | null; onOpenSetup: () => void }) {
+  const [ticks, setTicks] = useState<SignalTick[]>([]);
+  const [clips, setClips] = useState<ClipRow[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [clipping, setClipping] = useState(false);
+
+  useEffect(() => {
+    void api.getSettings().then(setSettings);
+    void api.models().then(setModels);
+    void api.listClips().then((c) => setClips(c.slice(0, 8)));
+    const off1 = api.on('signal', (t) => setTicks((x) => [...x.slice(-299), t]));
+    const off2 = api.on('clip:created', ({ clip }) => setClips((x) => [clip, ...x].slice(0, 8)));
+    return () => { off1(); off2(); };
+  }, []);
+
+  if (!status || !settings) return <p className="muted">Loading…</p>;
+
+  const obsState = status.obs === 'connected' ? 'ok' : status.obs === 'connecting' ? 'warn' : 'bad';
+  const yt = status.youtube === 'live' ? 'ok' : status.youtube === 'not-connected' ? 'off' : status.youtube === 'error' ? 'bad' : 'warn';
+  const mic = status.mic === 'running' ? 'ok' : status.mic === 'error' ? 'bad' : 'off';
+  const judge = status.judge === 'ready' ? 'ok' : status.judge === 'paused' ? 'warn' : 'off';
+  const last = ticks[ticks.length - 1];
+
+  const clipNow = async () => {
+    setClipping(true);
+    await api.clipNow();
+    setClipping(false);
+  };
+
+  const setModel = async (model: AppSettings['model']) => setSettings(await api.saveSettings({ model }));
+  const toggleAuto = async () => setSettings(await api.saveSettings({ autoClip: !settings.autoClip }));
+
+  return (
+    <>
+      <div className="card">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <div className="row">
+            <Pill state={obsState} label={`OBS ${status.obs}`} detail={status.obsError} />
+            <Pill state={status.streaming ? 'ok' : 'off'} label={status.streaming ? 'Live' : 'Not streaming'} />
+            <Pill state={status.replayBuffer ? 'ok' : 'warn'} label={status.replayBuffer ? 'Replay Buffer on' : 'Replay Buffer off'} />
+            <Pill state={yt} label={`YouTube: ${status.youtube.replace(/-/g, ' ')}`} detail={status.youtubeDetail} />
+            <Pill state={mic} label={`Mic: ${status.mic}`} detail={status.micDetail} />
+            <Pill state={judge} label={`Auto-clip: ${status.judge}`} detail={status.judgeDetail} />
+          </div>
+          <button className="primary" onClick={clipNow} disabled={clipping || status.obs !== 'connected'}>
+            {clipping ? 'Cutting…' : `Clip last ${settings.manualClipSeconds} s`}
+          </button>
+        </div>
+        <p className="muted" style={{ marginBottom: 0 }}>
+          Hotkey <span className="kbd">{settings.hotkey}</span> clips the last {settings.manualClipSeconds} s from anywhere. <span className="kbd">Ctrl+Shift+M</span> marks a moment for tuning.
+          {status.obs !== 'connected' && <> <a href="#" onClick={onOpenSetup}>Connect OBS in Setup.</a></>}
+        </p>
+        {status.judgeDetail && status.judge !== 'ready' && <p style={{ color: 'var(--warn)', marginBottom: 0 }}>{status.judgeDetail}</p>}
+      </div>
+
+      <div className="grid2">
+        <div className="card">
+          <h2>Before you go live</h2>
+          <label>Model that judges highlights</label>
+          <select value={settings.model} onChange={(e) => setModel(e.target.value as AppSettings['model'])} disabled={status.streaming}>
+            {models.map((m) => <option key={m.id} value={m.id}>{m.label}: about {fmtUsd(m.estPerHour)} per streamed hour</option>)}
+          </select>
+          <label>
+            <input type="checkbox" checked={settings.autoClip} onChange={toggleAuto} style={{ width: 'auto', marginRight: 8 }} />
+            Auto-clip with Claude (frames, your speech and chat are sent to the Claude API)
+          </label>
+          <p className="muted">Spend cap per stream: {settings.spendCapUsd > 0 ? fmtUsd(settings.spendCapUsd) : 'none'} (change it in Setup).</p>
+        </div>
+        <div className="card">
+          <h2>This stream</h2>
+          <div className="row" style={{ gap: 28 }}>
+            <div><div className="stat">{fmtUsd(status.sessionCostUsd)}</div><div className="muted">Claude cost</div></div>
+            <div><div className="stat">{status.queuedCandidates}</div><div className="muted">moments waiting</div></div>
+            <div><div className="stat">{last ? last.chatPerMin : 0}</div><div className="muted">chat / min</div></div>
+            <div><div className="stat">{last ? `${last.micOverBaseline > 0 ? '+' : ''}${last.micOverBaseline}` : 0} dB</div><div className="muted">mic vs normal</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <h2>Live signals (last 5 minutes)</h2>
+        <SignalChart ticks={ticks} threshold={settings.triggerThreshold} />
+      </div>
+
+      <div className="card">
+        <h2>Latest clips</h2>
+        {!clips.length && <p className="muted">No clips yet.</p>}
+        <div className="clips">
+          {clips.map((c) => (
+            <div key={c.id} className="clip">
+              {c.thumb_path ? <img src={fileUrl(c.thumb_path)} alt="" /> : <div style={{ aspectRatio: '16/9', background: '#000' }} />}
+              <div className="meta">
+                <div className="title">{c.title}</div>
+                <div className="muted">{fmtTime(c.start_ts)}{c.score != null ? ` · score ${c.score}` : ''}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}

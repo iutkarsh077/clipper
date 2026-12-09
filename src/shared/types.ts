@@ -1,0 +1,149 @@
+// Types shared by the main process and the renderer (via preload IPC).
+
+export type ModelId = 'claude-haiku-5-5' | 'claude-sonnet-5-5' | 'claude-opus-5-5';
+
+export interface ModelInfo {
+  id: ModelId;
+  label: string;
+  /** USD per million input tokens (uncached). */
+  inputPerM: number;
+  /** USD per million output tokens. */
+  outputPerM: number;
+  /** USD per million cached input tokens read. */
+  cacheReadPerM: number;
+  /** Rough cost per streamed hour from the design doc (80 requests of ~8k in / 150 out). */
+  estPerHour: number;
+}
+
+export interface AppSettings {
+  obsHost: string;
+  obsPort: number;
+  micDevice: string;              // dshow device name, e.g. "Microphone (USB Audio)"
+  micInputName: string;           // OBS input name for the mic meter
+  desktopInputName: string;       // OBS input name for desktop audio meter
+  whisperPath: string;            // path to whisper-cli.exe
+  whisperModelPath: string;       // path to ggml-base.en.bin
+  ffmpegPath: string;             // "ffmpeg" if on PATH
+  ffprobePath: string;
+  clipsDir: string;               // %USERPROFILE%\Videos\Clipper
+  model: ModelId;
+  scoreThreshold: number;         // 0..100, Claude score needed to cut (default 70)
+  triggerThreshold: number;       // 0..1, TriggerEngine score (default 0.6)
+  streamLatencyMs: number;        // YouTube latency correction for chat (default 10000)
+  spendCapUsd: number;            // 0 = no cap
+  hotkey: string;                 // Electron accelerator for "clip last 60 s"
+  manualClipSeconds: number;      // default 60
+  autoClip: boolean;              // run HighlightJudge + auto-cut
+  googleClientId: string;         // OAuth desktop client from the user's own Google Cloud project
+  recordSignals: boolean;         // write signals to a JSONL file for the replay harness
+}
+
+export type ObsConnState = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface SettingsCheckItem {
+  key: string;
+  label: string;
+  status: 'ok' | 'fix' | 'unknown';
+  detail: string;
+  fix?: string;
+}
+
+export interface Candidate {
+  id: string;
+  sessionId: string;
+  reason: string;
+  windowStart: number;
+  windowEnd: number;
+  createdAt: number;
+  kind: 'trigger' | 'sweep';
+}
+
+export interface Decision {
+  is_highlight: boolean;
+  score: number;
+  start_s: number;
+  end_s: number;
+  category: 'funny' | 'play' | 'fail' | 'reaction' | 'chat' | 'other';
+  title: string;
+  reason: string;
+}
+
+export interface ClipRow {
+  id: string;
+  session_id: string;
+  candidate_id: string | null;
+  start_ts: number;
+  end_ts: number;
+  path: string;
+  thumb_path: string | null;
+  title: string;
+  category: string | null;
+  score: number | null;
+  status: 'new' | 'kept' | 'deleted';
+  feedback: number | null;
+}
+
+export interface SessionRow {
+  id: string;
+  started_at: number;
+  ended_at: number | null;
+  model: string;
+  youtube_broadcast_id: string | null;
+  cost_usd: number;
+}
+
+/** One point of the live signal chart, sent to the UI once per second. */
+export interface SignalTick {
+  ts: number;
+  chatPerMin: number;
+  micDb: number;          // peak dB over the last second (-100 when silent)
+  micOverBaseline: number;
+  triggerScore: number;   // 0..1
+}
+
+export interface StatusSnapshot {
+  obs: ObsConnState;
+  obsError?: string;
+  streaming: boolean;
+  replayBuffer: boolean;
+  sessionId: string | null;
+  youtube: 'not-connected' | 'waiting-for-broadcast' | 'live' | 'error';
+  youtubeDetail?: string;
+  mic: 'off' | 'running' | 'error';
+  micDetail?: string;
+  judge: 'off' | 'ready' | 'paused';
+  judgeDetail?: string;
+  sessionCostUsd: number;
+  queuedCandidates: number;
+  hasApiKey: boolean;
+  hasGoogleToken: boolean;
+}
+
+export interface ClipCreatedEvent {
+  clip: ClipRow;
+}
+
+export interface ClipperApi {
+  getSettings(): Promise<AppSettings>;
+  saveSettings(s: Partial<AppSettings>): Promise<AppSettings>;
+  setObsPassword(pw: string): Promise<void>;
+  setApiKey(key: string): Promise<{ ok: boolean; error?: string }>;
+  clearApiKey(): Promise<void>;
+  connectYouTube(clientSecret: string): Promise<{ ok: boolean; error?: string }>;
+  disconnectYouTube(): Promise<void>;
+  connectObs(): Promise<void>;
+  checkObsSettings(): Promise<SettingsCheckItem[]>;
+  listMicDevices(): Promise<string[]>;
+  getStatus(): Promise<StatusSnapshot>;
+  clipNow(): Promise<{ ok: boolean; error?: string }>;
+  listClips(sessionId?: string): Promise<ClipRow[]>;
+  listSessions(): Promise<SessionRow[]>;
+  updateClip(id: string, patch: { title?: string; status?: ClipRow['status']; feedback?: number | null }): Promise<ClipRow | null>;
+  trimClip(id: string, startS: number, endS: number): Promise<{ ok: boolean; error?: string; clip?: ClipRow }>;
+  revealClip(id: string): Promise<void>;
+  models(): Promise<ModelInfo[]>;
+  on(channel: 'status', cb: (s: StatusSnapshot) => void): () => void;
+  on(channel: 'signal', cb: (t: SignalTick) => void): () => void;
+  on(channel: 'clip:created', cb: (e: ClipCreatedEvent) => void): () => void;
+  on(channel: 'banner', cb: (msg: { level: 'info' | 'warn' | 'error'; text: string }) => void): () => void;
+}

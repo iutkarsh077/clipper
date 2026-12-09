@@ -1,0 +1,200 @@
+import { app, BrowserWindow, globalShortcut, ipcMain, net, protocol, safeStorage, shell, Notification } from 'electron';
+import { autoUpdater } from 'electron-updater';
+import { join, resolve, sep } from 'node:path';
+import { tmpdir, homedir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { existsSync, renameSync, rmSync } from 'node:fs';
+import type { AppSettings, ClipRow } from '@shared/types';
+import { MODELS } from '@shared/models';
+import { systemClock } from './core/clock';
+import { log } from './core/log';
+import { ObsClient } from './obs/ObsClient';
+import { checkObsSettings } from './obs/SettingsCheck';
+import { FrameSampler } from './obs/FrameSampler';
+import { LevelMeter } from './obs/LevelMeter';
+import { MicTranscriber, listMicDevices } from './capture/MicTranscriber';
+import { YouTubeChatClient } from './chat/YouTubeChatClient';
+import { GoogleTokenSource, runLoopbackOAuth } from './chat/GoogleAuth';
+import { SignalStore } from './signals/SignalStore';
+import { TriggerEngine } from './signals/TriggerEngine';
+import { HighlightJudge } from './ai/HighlightJudge';
+import { ClipCutter, trimFile } from './clips/ClipCutter';
+import { SessionManager } from './session/SessionManager';
+import { Db } from './db/Db';
+import { SettingsStore, defaultSettings } from './settings/Settings';
+import { Secrets } from './settings/Secrets';
+
+app.setName('Clipper');
+protocol.registerSchemesAsPrivileged([{ scheme: 'clip', privileges: { stream: true, supportFetchAPI: true, standard: true, secure: true } }]);
+
+if (!app.requestSingleInstanceLock()) app.quit();
+
+let win: BrowserWindow | null = null;
+
+app.whenReady().then(() => {
+  const userData = app.getPath('userData'); // %APPDATA%\Clipper
+  const settings = new SettingsStore(join(userData, 'settings.json'), defaultSettings(homedir(), tmpdir()));
+  const secrets = new Secrets(join(userData, 'secrets.json'), safeStorage);
+  const db = new Db(join(userData, 'clipper.db'));
+  const clock = systemClock;
+  const s0 = settings.get();
+
+  const obs = new ObsClient({ host: s0.obsHost, port: s0.obsPort, password: secrets.get('obsPassword') ?? undefined });
+  const store = new SignalStore(clock);
+  const trigger = new TriggerEngine(store, clock, { threshold: s0.triggerThreshold, sweeps: true });
+  const frames = new FrameSampler(obs, store, clock);
+  const levels = new LevelMeter(obs, store, clock, { mic: s0.micInputName, desktop: s0.desktopInputName });
+  const micOpts = () => {
+    const s = settings.get();
+    return { ffmpegPath: s.ffmpegPath, whisperPath: s.whisperPath, whisperModelPath: s.whisperModelPath, micDevice: s.micDevice, tempDir: join(tmpdir(), 'clipper') };
+  };
+  const mic = new MicTranscriber(store, clock, micOpts());
+  const cutter = new ClipCutter(obs, clock, { ffmpegPath: s0.ffmpegPath, ffprobePath: s0.ffprobePath, clipsDir: s0.clipsDir, deleteReplayAfterCut: true }, (row) => db.insertClip(row));
+
+  let chatClient: YouTubeChatClient | null = null;
+  const getChat = () => {
+    const s = settings.get();
+    const refresh = secrets.get('googleRefreshToken');
+    const secret = secrets.get('googleClientSecret');
+    if (!refresh || !secret || !s.googleClientId) return null;
+    if (!chatClient) {
+      const tokens = new GoogleTokenSource({ clientId: s.googleClientId, clientSecret: secret }, refresh);
+      chatClient = new YouTubeChatClient(store, clock, { streamLatencyMs: s.streamLatencyMs, getAccessToken: () => tokens.get() });
+    }
+    return chatClient;
+  };
+
+  let judge: HighlightJudge | null = null;
+  const getJudge = () => {
+    if (judge) return judge;
+    const key = secrets.get('anthropicApiKey');
+    judge = key ? HighlightJudge.fromApiKey(key, store) : null;
+    return judge;
+  };
+
+  const sessions = new SessionManager({ obs, clock, store, trigger, frames, levels, mic, cutter, db, settings: () => settings.get(), chat: getChat, judge: getJudge });
+
+  const send = (channel: string, payload: unknown) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); };
+  const snapshot = () => sessions.snapshot({ hasApiKey: secrets.has('anthropicApiKey'), hasGoogleToken: secrets.has('googleRefreshToken') });
+  sessions.on('status-changed', () => send('status', snapshot()));
+  sessions.on('banner', (b) => send('banner', b));
+  sessions.on('clip', (row: ClipRow) => {
+    send('clip:created', { clip: row });
+    if (Notification.isSupported()) new Notification({ title: 'Clip saved', body: row.title }).show();
+  });
+  trigger.on('tick', (t) => send('signal', t));
+  setInterval(() => send('status', snapshot()), 2000);
+
+  // Serve clip files to the renderer's <video> and <img>, only from the clips folder.
+  protocol.handle('clip', (req) => {
+    const p = decodeURIComponent(new URL(req.url).searchParams.get('p') ?? '');
+    const root = resolve(settings.get().clipsDir) + sep;
+    const full = resolve(p);
+    if (!full.startsWith(root) || !existsSync(full)) return new Response('Not found', { status: 404 });
+    return net.fetch(pathToFileURL(full).toString(), { headers: req.headers });
+  });
+
+  const applySettings = (s: AppSettings) => {
+    obs.configure({ host: s.obsHost, port: s.obsPort });
+    cutter.configure({ ffmpegPath: s.ffmpegPath, ffprobePath: s.ffprobePath, clipsDir: s.clipsDir });
+    mic.opts = micOpts();
+    trigger.opts.threshold = s.triggerThreshold;
+    registerHotkeys(s);
+  };
+
+  const clipNow = async () => {
+    try {
+      const row = await sessions.clipNow();
+      return { ok: true as const, clip: row };
+    } catch (e) {
+      const msg = (e as Error).message;
+      send('banner', { level: 'error', text: `Manual clip failed: ${msg}` });
+      return { ok: false as const, error: msg };
+    }
+  };
+
+  const registerHotkeys = (s: AppSettings) => {
+    globalShortcut.unregisterAll();
+    if (s.hotkey && !globalShortcut.register(s.hotkey, () => void clipNow())) {
+      send('banner', { level: 'warn', text: `Could not register the hotkey ${s.hotkey}; another app may be using it.` });
+    }
+    globalShortcut.register('CommandOrControl+Shift+M', () => {
+      sessions.markMoment();
+      send('banner', { level: 'info', text: 'Moment marked for tuning.' });
+    });
+  };
+
+  // ---- IPC -----------------------------------------------------------------
+  ipcMain.handle('settings:get', () => settings.get());
+  ipcMain.handle('settings:save', (_e, patch: Partial<AppSettings>) => { const s = settings.update(patch); applySettings(s); return s; });
+  ipcMain.handle('obs:password', async (_e, pw: string) => {
+    if (pw) secrets.set('obsPassword', pw); else secrets.delete('obsPassword');
+    obs.configure({ password: pw || undefined });
+    await obs.disconnect();
+    await obs.connect().catch(() => undefined);
+  });
+  ipcMain.handle('obs:connect', () => obs.connect().catch(() => undefined));
+  ipcMain.handle('obs:check', () => checkObsSettings(obs));
+  ipcMain.handle('apikey:set', async (_e, key: string) => {
+    const r = await HighlightJudge.checkKey(key.trim());
+    if (r.ok) { secrets.set('anthropicApiKey', key.trim()); judge = null; send('status', snapshot()); }
+    return r;
+  });
+  ipcMain.handle('apikey:clear', () => { secrets.delete('anthropicApiKey'); judge = null; });
+  ipcMain.handle('youtube:connect', async (_e, clientSecret: string) => {
+    const s = settings.get();
+    if (!s.googleClientId) return { ok: false, error: 'Enter your Google OAuth client ID first.' };
+    try {
+      const r = await runLoopbackOAuth({ clientId: s.googleClientId, clientSecret }, (url) => shell.openExternal(url));
+      secrets.set('googleClientSecret', clientSecret);
+      secrets.set('googleRefreshToken', r.refreshToken);
+      chatClient = null;
+      return { ok: true };
+    } catch (e) { return { ok: false, error: (e as Error).message }; }
+  });
+  ipcMain.handle('youtube:disconnect', () => { chatClient?.stop(); chatClient = null; secrets.delete('googleRefreshToken'); });
+  ipcMain.handle('mic:list', () => listMicDevices(settings.get().ffmpegPath).catch(() => []));
+  ipcMain.handle('status:get', () => snapshot());
+  ipcMain.handle('clip:now', async () => { const r = await clipNow(); return r.ok ? { ok: true } : r; });
+  ipcMain.handle('clips:list', (_e, sessionId?: string) => db.listClips(sessionId));
+  ipcMain.handle('sessions:list', () => db.listSessions());
+  ipcMain.handle('clip:update', (_e, id: string, patch: { title?: string; status?: ClipRow['status']; feedback?: number | null }) => {
+    const row = db.updateClip(id, patch) ?? null;
+    if (row && patch.status === 'deleted') { rmSync(row.path, { force: true }); if (row.thumb_path) rmSync(row.thumb_path, { force: true }); }
+    return row;
+  });
+  ipcMain.handle('clip:trim', async (_e, id: string, startS: number, endS: number) => {
+    const row = db.getClip(id);
+    if (!row) return { ok: false, error: 'Clip not found' };
+    if (!(endS - startS >= 1)) return { ok: false, error: 'Choose an end at least 1 s after the start.' };
+    const tmp = row.path.replace(/\.mp4$/, '.trim.mp4');
+    try {
+      await trimFile(settings.get().ffmpegPath, row.path, startS, endS, tmp);
+      renameSync(tmp, row.path);
+      const clip = db.updateClip(id, { start_ts: row.start_ts + Math.round(startS * 1000), end_ts: row.start_ts + Math.round(endS * 1000) });
+      return { ok: true, clip };
+    } catch (e) { rmSync(tmp, { force: true }); return { ok: false, error: (e as Error).message }; }
+  });
+  ipcMain.handle('clip:reveal', (_e, id: string) => { const row = db.getClip(id); if (row) shell.showItemInFolder(row.path); });
+  ipcMain.handle('models', () => MODELS);
+
+  // ---- window ----------------------------------------------------------------
+  win = new BrowserWindow({
+    width: 1280, height: 820, minWidth: 980, minHeight: 640, title: 'Clipper', backgroundColor: '#111318',
+    webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, sandbox: false, nodeIntegration: false },
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: 'deny' }; });
+  if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL);
+  else void win.loadFile(join(__dirname, '../renderer/index.html'));
+
+  applySettings(settings.get());
+  void obs.connect().catch((e) => log.warn(`OBS not reachable yet: ${(e as Error).message}`));
+  obs.on('state', () => send('status', snapshot()));
+
+  if (app.isPackaged) autoUpdater.checkForUpdatesAndNotify().catch((e) => log.warn(`Update check failed: ${e}`));
+
+  app.on('before-quit', () => { globalShortcut.unregisterAll(); void sessions.stopSession(); });
+});
+
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.on('window-all-closed', () => app.quit());

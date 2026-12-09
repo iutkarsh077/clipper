@@ -1,0 +1,30 @@
+appId: com.utkarsh.clipper
+productName: Clipper
+directories:
+  output: dist
+  buildResources: resources
+files:
+  - out/**
+  - package.json
+asarUnpack:
+  - "**/*.node"
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  # Code signing: set CSC_LINK (path or base64 of your .pfx) and CSC_KEY_PASSWORD
+  # in the environment before running `npm run dist:win`. Without them the
+  # installer is built unsigned and Windows SmartScreen will warn on first run.
+  signtoolOptions:
+    publisherName: Clipper
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+publish:
+  # Auto-update reads releases from here.
+  provider: github
+  owner: iutkarsh077
+  repo: clipper
+  private: true

@@ -1,0 +1,292 @@
+import { EventEmitter } from 'node:events';
+import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
+import { join } from 'node:path';
+import type { AppSettings, Candidate, ClipRow, StatusSnapshot } from '@shared/types';
+import type { Clock } from '../core/clock';
+import { newId } from '../core/ids';
+import { log } from '../core/log';
+import type { ObsClient } from '../obs/ObsClient';
+import type { FrameSampler } from '../obs/FrameSampler';
+import type { LevelMeter } from '../obs/LevelMeter';
+import type { MicTranscriber } from '../capture/MicTranscriber';
+import type { YouTubeChatClient } from '../chat/YouTubeChatClient';
+import type { SignalStore } from '../signals/SignalStore';
+import type { TriggerEngine } from '../signals/TriggerEngine';
+import type { HighlightJudge, JudgeError } from '../ai/HighlightJudge';
+import type { ClipCutter } from '../clips/ClipCutter';
+import type { Db } from '../db/Db';
+
+export interface SessionDeps {
+  obs: ObsClient;
+  clock: Clock;
+  store: SignalStore;
+  trigger: TriggerEngine;
+  frames: FrameSampler;
+  levels: LevelMeter;
+  mic: MicTranscriber;
+  cutter: ClipCutter;
+  db: Db;
+  settings: () => AppSettings;
+  /** Returns a chat client when YouTube is connected, else null. */
+  chat: () => YouTubeChatClient | null;
+  /** Returns a judge when an API key is saved, else null. */
+  judge: () => HighlightJudge | null;
+}
+
+/**
+ * Starts and stops everything when OBS starts and stops streaming (design §2
+ * steps 1, 2, 11), routes candidates to the judge and highlights to the cutter.
+ *
+ * Emits 'status' (StatusSnapshot), 'banner' ({level,text}), 'clip' (ClipRow).
+ */
+export class SessionManager extends EventEmitter {
+  sessionId: string | null = null;
+  private streaming = false;
+  private replayActive = false;
+  private weStartedReplay = false;
+  private sessionCost = 0;
+  private judgePaused: { reason: string; until: number | null } | null = null;
+  private judging: Promise<void> = Promise.resolve();
+  private judgeQueue = 0;
+  private recorder: WriteStream | null = null;
+  private unsubRecorder: (() => void) | null = null;
+  private status: Partial<StatusSnapshot> = { youtube: 'not-connected', mic: 'off' };
+
+  constructor(private d: SessionDeps) {
+    super();
+    d.obs.on('StreamStateChanged', (e: { outputActive: boolean; outputState: string }) => {
+      if (e.outputActive && !this.streaming) void this.startSession();
+      else if (!e.outputActive && this.streaming && e.outputState !== 'OBS_WEBSOCKET_OUTPUT_RECONNECTING') void this.stopSession();
+    });
+    d.obs.on('ReplayBufferStateChanged', (e: { outputActive: boolean }) => { this.replayActive = e.outputActive; this.pushStatus(); });
+    d.obs.on('state', (s: string) => {
+      if (s === 'connected') void this.onObsConnected();
+      this.pushStatus();
+    });
+    d.trigger.on('candidate', (c: Candidate) => this.enqueueJudge(c));
+    d.cutter.on('clip', (row: ClipRow) => this.emit('clip', row));
+    d.mic.on('state', (s: 'running' | 'error' | 'off', detail?: string) => { this.status.mic = s; this.status.micDetail = detail; this.pushStatus(); });
+  }
+
+  /** Called on every (re)connect: pick up a stream that is already live. */
+  private async onObsConnected() {
+    try {
+      const rb = await this.d.obs.call('GetReplayBufferStatus');
+      this.replayActive = rb.outputActive;
+    } catch { this.replayActive = false; }
+    try {
+      const st = await this.d.obs.call('GetStreamStatus');
+      if (st.outputActive && !this.streaming) await this.startSession();
+    } catch (e) { log.warn(`GetStreamStatus failed: ${e}`); }
+    this.pushStatus();
+  }
+
+  async startSession() {
+    if (this.streaming) return;
+    this.streaming = true;
+    const s = this.d.settings();
+    const now = this.d.clock.now();
+    // 1. Replay Buffer must be running.
+    try {
+      const rb = await this.d.obs.call('GetReplayBufferStatus');
+      if (!rb.outputActive) {
+        await this.d.obs.call('StartReplayBuffer');
+        this.weStartedReplay = true;
+        this.replayActive = true;
+      } else this.replayActive = true;
+    } catch (e) {
+      this.banner('error', `Could not start OBS's Replay Buffer (${(e as Error).message}). Turn it on in Settings > Output > Replay Buffer.`);
+    }
+    // 2-3. Session row.
+    this.sessionId = newId();
+    this.sessionCost = 0;
+    this.judgePaused = null;
+    this.d.db.insertSession({ id: this.sessionId, started_at: now, model: s.model });
+    log.info(`Session ${this.sessionId} started (model ${s.model})`);
+    // 4. Components.
+    this.d.store.clear();
+    if (s.recordSignals) this.startRecorder(s);
+    this.d.levels.inputs = { mic: s.micInputName, desktop: s.desktopInputName };
+    this.d.levels.start();
+    await this.d.frames.start();
+    this.d.mic.start();
+    const chat = this.d.chat();
+    if (chat) {
+      chat.removeAllListeners('state');
+      chat.removeAllListeners('broadcast');
+      chat.on('state', (st: StatusSnapshot['youtube'], detail?: string) => { this.status.youtube = st; this.status.youtubeDetail = detail; this.pushStatus(); });
+      chat.on('broadcast', (id: string) => { if (this.sessionId) this.d.db.setBroadcastId(this.sessionId, id); });
+      chat.opts.streamLatencyMs = s.streamLatencyMs;
+      chat.start();
+    } else this.status.youtube = 'not-connected';
+    this.d.trigger.opts = { threshold: s.triggerThreshold, sweeps: s.autoClip && !!this.d.judge() };
+    this.d.trigger.start(this.sessionId);
+    this.pushStatus();
+  }
+
+  async stopSession() {
+    if (!this.streaming) return;
+    this.streaming = false;
+    const leftovers = this.d.trigger.stop();
+    for (const c of leftovers) this.enqueueJudge(c);
+    this.d.frames.stop();
+    this.d.levels.stop();
+    this.d.chat()?.stop();
+    await this.d.mic.stop();
+    await this.judging;
+    while (this.d.cutter.pending()) await new Promise((r) => setTimeout(r, 200));
+    if (this.weStartedReplay) {
+      await this.d.obs.call('StopReplayBuffer').catch(() => undefined);
+      this.weStartedReplay = false;
+    }
+    if (this.sessionId) this.d.db.endSession(this.sessionId, this.d.clock.now());
+    log.info(`Session ${this.sessionId} ended; cost $${this.sessionCost.toFixed(4)}`);
+    this.stopRecorder();
+    this.sessionId = null;
+    this.status.youtube = this.d.chat() ? 'waiting-for-broadcast' : 'not-connected';
+    this.pushStatus();
+  }
+
+  // --- manual clip (hotkey) -------------------------------------------------
+
+  /** "Clip last 60 s" (M1). Works with or without a live session. */
+  async clipNow(): Promise<ClipRow> {
+    const s = this.d.settings();
+    const now = this.d.clock.now();
+    const sessionId = this.sessionId ?? this.manualSessionId(now);
+    const row = await this.d.cutter.cut({
+      sessionId, candidateId: null,
+      clipStart: now - s.manualClipSeconds * 1000, clipEnd: now,
+      title: 'Manual clip', category: 'manual', score: null,
+    });
+    this.record({ type: 'manual-clip', ts: now });
+    return row;
+  }
+
+  /** Mark a moment for the replay harness (no clip). */
+  markMoment() {
+    const ts = this.d.clock.now();
+    this.record({ type: 'mark', ts });
+    return ts;
+  }
+
+  private manualSessionId(now: number): string {
+    const d = new Date(now);
+    const id = `manual-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    if (!this.d.db.getSession(id)) this.d.db.insertSession({ id, started_at: now, model: 'manual' });
+    return id;
+  }
+
+  // --- judging --------------------------------------------------------------
+
+  private enqueueJudge(c: Candidate) {
+    this.judgeQueue++;
+    this.pushStatus();
+    this.judging = this.judging.then(() => this.judgeOne(c)).catch((e) => log.error(`Judge failed: ${e}`)).finally(() => { this.judgeQueue--; this.pushStatus(); });
+  }
+
+  private async judgeOne(c: Candidate) {
+    const s = this.d.settings();
+    this.record({ type: 'candidate', ts: c.createdAt, data: c });
+    this.d.db.insertCandidate({ id: c.id, session_id: c.sessionId, window_start: c.windowStart, window_end: c.windowEnd, reason: c.reason, decision_json: null, input_tokens: null, output_tokens: null, cost_usd: null, created_at: c.createdAt });
+    const judge = this.d.judge();
+    if (!s.autoClip || !judge) return;
+    if (this.judgePaused) {
+      if (this.judgePaused.until && this.d.clock.now() >= this.judgePaused.until) this.judgePaused = null;
+      else return;
+    }
+    if (s.spendCapUsd > 0 && this.sessionCost >= s.spendCapUsd) {
+      this.pauseJudge(`Spend cap of $${s.spendCapUsd.toFixed(2)} reached for this stream. Manual clips still work.`, null);
+      return;
+    }
+    let res;
+    try {
+      res = await judge.judge(c, s.model);
+    } catch (e) {
+      const err = e as JudgeError;
+      this.pauseJudge(err.message, err.kind === 'rate' ? this.d.clock.now() + 60_000 : null);
+      return;
+    }
+    this.d.trigger.markJudged(this.d.clock.now());
+    this.sessionCost += res.costUsd;
+    this.d.db.updateCandidateDecision(c.id, JSON.stringify(res.decision), res.usage.input_tokens + (res.usage.cache_read_input_tokens ?? 0) + (res.usage.cache_creation_input_tokens ?? 0), res.usage.output_tokens, res.costUsd);
+    this.d.db.addSessionCost(c.sessionId, res.costUsd);
+    this.record({ type: 'decision', ts: this.d.clock.now(), data: { candidateId: c.id, ...res.decision, costUsd: res.costUsd } });
+    this.pushStatus();
+    const dec = res.decision;
+    if (dec.is_highlight && dec.score >= s.scoreThreshold) {
+      try {
+        await this.d.cutter.cut({
+          sessionId: c.sessionId, candidateId: c.id,
+          clipStart: c.windowStart + dec.start_s * 1000, clipEnd: c.windowStart + dec.end_s * 1000,
+          title: dec.title, category: dec.category, score: dec.score,
+        });
+      } catch (e) {
+        this.banner('warn', `A highlight was found but could not be cut: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  private pauseJudge(reason: string, until: number | null) {
+    this.judgePaused = { reason, until };
+    this.banner('warn', reason);
+    this.pushStatus();
+  }
+
+  resumeJudge() { this.judgePaused = null; this.pushStatus(); }
+
+  // --- signal recording (for the replay harness) ------------------------------
+
+  private startRecorder(s: AppSettings) {
+    const dir = join(s.clipsDir, this.sessionId!);
+    mkdirSync(dir, { recursive: true });
+    this.recorder = createWriteStream(join(dir, 'signals.jsonl'), { flags: 'a' });
+    this.record({ type: 'session', ts: this.d.clock.now(), data: { sessionId: this.sessionId, streamLatencyMs: s.streamLatencyMs } });
+    this.unsubRecorder = this.d.store.subscribe((e) => {
+      if (e.type === 'frame') this.record({ type: 'frame', ts: e.data.ts }); // timestamps only; JPEGs are too big to keep
+      else this.record({ type: e.type, ts: e.data.ts, data: e.data });
+    });
+  }
+
+  private stopRecorder() {
+    this.unsubRecorder?.();
+    this.unsubRecorder = null;
+    this.recorder?.end();
+    this.recorder = null;
+  }
+
+  private record(obj: { type: string; ts: number; data?: unknown }) {
+    this.recorder?.write(JSON.stringify(obj) + '\n');
+  }
+
+  // --- status ----------------------------------------------------------------
+
+  private banner(level: 'info' | 'warn' | 'error', text: string) {
+    log[level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'info'](text);
+    this.emit('banner', { level, text });
+  }
+
+  snapshot(extra: { hasApiKey: boolean; hasGoogleToken: boolean }): StatusSnapshot {
+    const s = this.d.settings();
+    const judgeOn = s.autoClip && extra.hasApiKey;
+    return {
+      obs: this.d.obs.getState(),
+      obsError: this.d.obs.lastError,
+      streaming: this.streaming,
+      replayBuffer: this.replayActive,
+      sessionId: this.sessionId,
+      youtube: this.status.youtube ?? 'not-connected',
+      youtubeDetail: this.status.youtubeDetail,
+      mic: this.status.mic ?? 'off',
+      micDetail: this.status.micDetail,
+      judge: !judgeOn ? 'off' : this.judgePaused ? 'paused' : 'ready',
+      judgeDetail: !extra.hasApiKey ? 'Add a Claude API key in Settings to auto-clip.' : this.judgePaused?.reason,
+      sessionCostUsd: Math.round(this.sessionCost * 10000) / 10000,
+      queuedCandidates: this.d.trigger.queue.size + this.judgeQueue,
+      hasApiKey: extra.hasApiKey,
+      hasGoogleToken: extra.hasGoogleToken,
+    };
+  }
+
+  private pushStatus() { this.emit('status-changed'); }
+}
