@@ -127,6 +127,8 @@ export interface StatusSnapshot {
   database: 'mongo' | 'memory';  // 'memory' = MongoDB not reachable, list resets on close
   /** Link mode: false after Stop was pressed, until Start. */
   captureOn: boolean;
+  /** Clips cut during the current stream (reset when a new stream starts). */
+  sessionClips: { auto: number; manual: number };
   databaseDetail?: string;
 }
 
@@ -180,6 +182,8 @@ export interface ClipperApi {
   /** Link mode: Stop ends the recording and stops checking the link; Start checks it again. */
   setCapture(on: boolean): Promise<void>;
   listMoments(): Promise<Moment[]>;
+  /** The graph's last 5 minutes, kept while the Live page is closed. */
+  recentSignals(): Promise<SignalTick[]>;
   on(channel: 'status', cb: (s: StatusSnapshot) => void): () => void;
   on(channel: 'moments', cb: (m: Moment[]) => void): () => void;
   on(channel: 'signal', cb: (t: SignalTick) => void): () => void;

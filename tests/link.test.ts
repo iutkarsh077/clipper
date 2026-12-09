@@ -528,8 +528,21 @@ describe('link mode: Start/Stop, moments on the Live page, and clip length', () 
     expect(m.clipSeconds).toBeGreaterThanOrEqual(20);
     const clips = await r.db.listClips(r.sessions.sessionId!);
     expect(probeDuration(clips[0].path)).toBeGreaterThan(19.5);
+    // The This stream panel counts it, and a manual clip separately.
+    expect(r.status().sessionClips).toEqual({ auto: 1, manual: 0 });
+    await r.sessions.clipNow();
+    expect(r.status().sessionClips).toEqual({ auto: 1, manual: 1 });
+    // The graph's history stays in the main process for when the Live page opens again.
+    expect(r.sessions.recentTicks.length).toBeGreaterThan(20);
+    expect(r.sessions.recentTicks.length).toBeLessThanOrEqual(300);
+    // A new stream starts both over.
+    await r.sessions.setCapture(false);
+    await r.sessions.setCapture(true);
+    await waitFor(() => r.sessions.sessionId !== null && r.link.state === 'recording', 10_000);
+    expect(r.status().sessionClips).toEqual({ auto: 0, manual: 0 });
+    expect(r.sessions.recentTicks.length).toBeLessThan(5);
     await r.close();
-  }, 60_000);
+  }, 90_000);
 
   it('Stop ends the recording and stops checking; Start records again', async () => {
     const r = await rig(null);

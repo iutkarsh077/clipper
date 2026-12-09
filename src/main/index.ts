@@ -186,6 +186,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('status:get', () => snapshot());
   ipcMain.handle('capture:set', (_e, on: boolean) => sessions.setCapture(on === true));
   ipcMain.handle('moments:list', () => sessions.moments);
+  ipcMain.handle('signals:recent', () => sessions.recentTicks);
   ipcMain.handle('clip:now', async () => { const r = await clipNow(); return r.ok ? { ok: true } : r; });
   ipcMain.handle('clips:list', (_e, sessionId?: string) => db.listClips(sessionId || undefined));
   ipcMain.handle('sessions:list', () => db.listSessions());

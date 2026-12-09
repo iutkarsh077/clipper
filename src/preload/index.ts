@@ -28,6 +28,7 @@ const api: ClipperApi = {
   checkTools: () => ipcRenderer.invoke('tools:check'),
   setCapture: (on) => ipcRenderer.invoke('capture:set', on),
   listMoments: () => ipcRenderer.invoke('moments:list'),
+  recentSignals: () => ipcRenderer.invoke('signals:recent'),
   on: ((channel: string, cb: (payload: unknown) => void) => {
     const fn = (_e: unknown, payload: unknown) => cb(payload);
     ipcRenderer.on(channel, fn);

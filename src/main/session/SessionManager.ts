@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
-import type { AppSettings, Candidate, ClipRow, Moment, StatusSnapshot } from '@shared/types';
+import type { AppSettings, Candidate, ClipRow, Moment, SignalTick, StatusSnapshot } from '@shared/types';
 import { CLIP_MAX_S, CLIP_MIN_S } from '../clips/ClipCutter';
 import type { Clock } from '../core/clock';
 import { newId } from '../core/ids';
@@ -66,6 +66,10 @@ export class SessionManager extends EventEmitter {
   moments: Moment[] = [];
   /** Link mode: false after Stop, until Start. */
   private captureOn = true;
+  /** The graph's last 5 minutes (one tick a second), so the Live page can redraw it when reopened. */
+  recentTicks: SignalTick[] = [];
+  /** Clips cut during the current stream. */
+  private clipCount = { auto: 0, manual: 0 };
 
   constructor(private d: SessionDeps) {
     super();
@@ -81,7 +85,17 @@ export class SessionManager extends EventEmitter {
     });
     d.trigger.on('queued', (c: Candidate) => this.moment(c.id, { at: c.createdAt, trigger: c.kind === 'sweep' ? 'regular check' : c.reason, state: 'waiting', note: 'Waiting for the seconds after it before asking Claude.' }));
     d.trigger.on('candidate', (c: Candidate) => this.enqueueJudge(c));
-    d.cutter.on('clip', (row: ClipRow) => this.emit('clip', row));
+    d.cutter.on('clip', (row: ClipRow) => {
+      if (this.sessionId && row.session_id === this.sessionId) {
+        if (row.candidate_id) this.clipCount.auto++; else this.clipCount.manual++;
+        this.pushStatus();
+      }
+      this.emit('clip', row);
+    });
+    d.trigger.on('tick', (t: SignalTick) => {
+      this.recentTicks.push(t);
+      if (this.recentTicks.length > 300) this.recentTicks.splice(0, this.recentTicks.length - 300);
+    });
     d.mic.on('state', (s: 'running' | 'error' | 'off', detail?: string) => { this.status.mic = s; this.status.micDetail = detail; this.pushStatus(); });
     const link = d.link;
     if (link) {
@@ -188,6 +202,8 @@ export class SessionManager extends EventEmitter {
     // 2-3. Session row.
     this.sessionId = newId();
     this.sessionCost = 0;
+    this.clipCount = { auto: 0, manual: 0 };
+    this.recentTicks = [];
     this.judgePaused = null;
     await this.save(this.d.db.insertSession({ id: this.sessionId, started_at: now, model: s.model }));
     log.info(`Session ${this.sessionId} started (model ${s.model})`);
@@ -222,6 +238,8 @@ export class SessionManager extends EventEmitter {
     const now = this.d.clock.now();
     this.sessionId = newId();
     this.sessionCost = 0;
+    this.clipCount = { auto: 0, manual: 0 };
+    this.recentTicks = [];
     this.judgePaused = null;
     await this.save(this.d.db.insertSession({ id: this.sessionId, started_at: now, model: s.model }));
     if (link.videoId) void this.save(this.d.db.setBroadcastId(this.sessionId, link.videoId));
@@ -467,6 +485,7 @@ export class SessionManager extends EventEmitter {
       database: extra.database ?? 'memory',
       databaseDetail: extra.databaseDetail,
       captureOn: this.captureOn,
+      sessionClips: { ...this.clipCount },
     };
   }
 

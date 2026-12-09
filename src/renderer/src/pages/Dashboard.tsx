@@ -30,6 +30,11 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
     void api.models().then(setModels);
     void api.listClips().then((c) => setClips(c.slice(0, 8)));
     const off1 = api.on('signal', (t) => setTicks((x) => [...x.slice(-299), t]));
+    // Redraw what the graph showed before you left the page; ticks that arrived meanwhile stay after it.
+    void api.recentSignals().then((old) => setTicks((x) => {
+      const last = old.length ? old[old.length - 1].ts : -Infinity;
+      return [...old, ...x.filter((t) => t.ts > last)].slice(-300);
+    }));
     const off2 = api.on('clip:created', ({ clip }) => setClips((x) => [clip, ...x].slice(0, 8)));
     void api.listMoments().then(setMoments);
     const off3 = api.on('moments', (m) => setMoments([...m]));
@@ -115,6 +120,10 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
           <h2>This stream</h2>
           <div className="row" style={{ gap: 28 }}>
             <div><div className="stat">{fmtUsd(status.sessionCostUsd)}</div><div className="muted">Claude cost</div></div>
+            <div title={`${status.sessionClips.auto} automatic, ${status.sessionClips.manual} manual`}>
+              <div className="stat">{status.sessionClips.auto + status.sessionClips.manual}</div>
+              <div className="muted">clips ({status.sessionClips.auto} auto, {status.sessionClips.manual} manual)</div>
+            </div>
             <div><div className="stat">{status.queuedCandidates}</div><div className="muted">moments waiting</div></div>
             <div><div className="stat">{last ? last.chatPerMin : 0}</div><div className="muted">chat / min</div></div>
             <div><div className="stat">{last ? `${last.micOverBaseline > 0 ? '+' : ''}${last.micOverBaseline}` : 0} dB</div><div className="muted">mic vs normal</div></div>
