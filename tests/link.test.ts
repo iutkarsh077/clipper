@@ -13,7 +13,7 @@ import { memoryStore } from '../src/main/db/Store';
 import { defaultSettings } from '../src/main/settings/Settings';
 import type { HighlightJudge } from '../src/main/ai/HighlightJudge';
 import type { AppSettings, Candidate, Decision } from '../src/shared/types';
-import { liveUrlFor, parseResolveOutput, buildResolveArgs } from '../src/main/link/resolve';
+import { liveUrlFor, parseResolveOutput, buildResolveArgs, jsRuntimeArgs } from '../src/main/link/resolve';
 import { parseLiveChatLine, LiveChatReader } from '../src/main/link/LiveChatReader';
 import { blockPeaks, buildLinkRecorderArgs, parseOpened } from '../src/main/link/LinkRecorder';
 import { LinkSource } from '../src/main/link/LinkSource';
@@ -44,6 +44,15 @@ describe('link: which URL yt-dlp should check', () => {
     expect(a).toEqual(expect.arrayContaining(['-O', '%(id)s', '-O', '%(live_status)s', '-O', 'urls', '--no-playlist']));
     expect(a[a.length - 1]).toBe('https://www.youtube.com/@x/live');
   });
+  it('keeps yt-dlp warnings, so a failure can say why', () => {
+    expect(buildResolveArgs('https://www.youtube.com/@x/live')).not.toContain('--no-warnings');
+  });
+  it('passes a deno.exe found next to yt-dlp.exe or where Deno installs', () => {
+    expect(jsRuntimeArgs('/abs/yt-dlp.exe', { exists: (p) => p === join('/abs', 'deno.exe'), windows: true })).toEqual(['--js-runtimes', `deno:${join('/abs', 'deno.exe')}`]);
+    const home = join('/home', 'u');
+    expect(jsRuntimeArgs('yt-dlp', { exists: (p) => p === join(home, '.deno', 'bin', 'deno.exe'), home, windows: true })).toEqual(['--js-runtimes', `deno:${join(home, '.deno', 'bin', 'deno.exe')}`]);
+    expect(jsRuntimeArgs('yt-dlp', { exists: () => false, home, windows: true })).toEqual([]);
+  });
 });
 
 describe('link: reading yt-dlp answers', () => {
@@ -57,6 +66,33 @@ describe('link: reading yt-dlp answers', () => {
     expect(parseResolveOutput(0, 'abc\nis_upcoming\nSoon\nNA\n', '')).toMatchObject({ live: false, reason: expect.stringMatching(/scheduled/) });
     expect(parseResolveOutput(0, 'abc\nwas_live\nOld\nhttps://x\n', '')).toMatchObject({ live: false, reason: expect.stringMatching(/ended/) });
     expect(parseResolveOutput(1, '', 'ERROR: [youtube] abc: Sign in to confirm you’re not a bot')).toMatchObject({ live: false, reason: expect.stringMatching(/sign in/) });
+  });
+  // What yt-dlp really prints (checked with yt-dlp 2026.12.06 and a saved info file)
+  // when it finds the live video but gets no stream address: exit 0, and NA for urls.
+  it('live, but yt-dlp got no stream address (needs Deno)', () => {
+    const r = parseResolveOutput(0, 'abcdefghijk\nis_live\n24/7 Minecraft SMP 2026-12-09 10:02\nNA\n',
+      'WARNING: [youtube] No supported JavaScript runtime could be found. Only deno is enabled by default\nWARNING: Requested format is not available\n');
+    expect(r.live).toBe(false);
+    if (!r.live) {
+      expect(r.reason).toMatch(/live now/);
+      expect(r.reason).toMatch(/24\/7 Minecraft SMP/);
+      expect(r.reason).toMatch(/Deno/);
+      expect(r.reason).not.toMatch(/exited with code/);
+    }
+  });
+  it('live, no stream address and no hint: says so and shows what yt-dlp said', () => {
+    const r = parseResolveOutput(0, 'abc\nis_live\nStream\nNA\n', 'WARNING: [youtube] abc: No video formats found!\n');
+    expect(r).toMatchObject({ live: false, reason: expect.stringMatching(/live now.*yt-dlp -U.*No video formats found/s) });
+  });
+  it('exit 0 with nothing printed: a clear message, not an exit code', () => {
+    const r = parseResolveOutput(0, '', '');
+    expect(r).toMatchObject({ live: false, reason: expect.stringMatching(/no live video/) });
+  });
+  it('takes the stream address even after extra lines', () => {
+    expect(parseResolveOutput(0, 'abc\nis_live\nT\nhttps://a.googlevideo.com/index.m3u8\n', 'WARNING: something minor\n')).toMatchObject({ live: true, hlsUrl: 'https://a.googlevideo.com/index.m3u8' });
+  });
+  it('an error that names a missing JavaScript runtime points to Deno', () => {
+    expect(parseResolveOutput(1, '', 'WARNING: Signature solving failed: Some formats may be missing\nERROR: [youtube] abc: Requested format is not available')).toMatchObject({ live: false, reason: expect.stringMatching(/Deno/) });
   });
 });
 

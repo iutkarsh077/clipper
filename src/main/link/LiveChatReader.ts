@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Clock } from '../core/clock';
 import { log } from '../core/log';
 import type { ChatKind, ChatMessage, SignalStore } from '../signals/SignalStore';
+import { jsRuntimeArgs } from './resolve';
 
 // Reads a public live chat with yt-dlp (no Google sign-in, no API quota):
 //   yt-dlp --skip-download --write-subs --sub-langs live_chat --no-part -o <dir>/chat <video>
@@ -107,7 +108,7 @@ export class LiveChatReader extends EventEmitter {
     this.pos = 0;
     this.partial = '';
     this.stopping = false;
-    const args = ['--no-warnings', '--skip-download', '--write-subs', '--sub-langs', 'live_chat', '--no-part', '--no-playlist', '-o', join(this.opts.workDir, 'chat'), videoUrl];
+    const args = [...jsRuntimeArgs(this.opts.ytDlpPath), '--no-warnings', '--ignore-no-formats-error', '--skip-download', '--write-subs', '--sub-langs', 'live_chat', '--no-part', '--no-playlist', '-o', join(this.opts.workDir, 'chat'), videoUrl];
     const p = spawn(this.opts.ytDlpPath, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     this.proc = p;
     let tail = '';

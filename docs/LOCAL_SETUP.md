@@ -31,6 +31,7 @@ All of these are free.
 3. **VS Code** from code.visualstudio.com.
 4. **ffmpeg** (includes ffprobe): from gyan.dev, download "ffmpeg-release-essentials.zip" and unzip to `C:\tools\ffmpeg`. Add `C:\tools\ffmpeg\bin` to your PATH (Start > "Edit the system environment variables" > Environment Variables > Path > New). Check: `ffmpeg -version`.
 5. **yt-dlp** (for link mode): download `yt-dlp.exe` from the releases page of github.com/yt-dlp/yt-dlp into `C:\tools` and add `C:\tools` to PATH. Check: `yt-dlp --version`. Update it now and then with `yt-dlp -U`.
+   Also install **Deno** (free), which newer yt-dlp needs to read YouTube video streams: `winget install DenoLand.Deno`, then open a new terminal and check `deno --version`. Clipper also finds a `deno.exe` placed next to `yt-dlp.exe`.
 6. **MongoDB Community Server** from mongodb.com/try/download/community (MSI). Keep "Install MongoD as a Service" ticked so it starts with Windows. MongoDB Compass comes with it if you want to look at the data.
 7. **whisper.cpp** (optional, for speech): from the releases page of github.com/ggml-org/whisper.cpp, download the Windows zip that contains `whisper-cli.exe`. Get the model file `ggml-base.en.bin` from the whisper.cpp models page on Hugging Face. Put both in `C:\tools\whisper`.
 
@@ -110,5 +111,6 @@ The installer lands in `dist\`. Without a code-signing certificate Windows Smart
 
 - **"Could not reach MongoDB"**: open Services (Win+R, `services.msc`) and start "MongoDB Server". Then restart Clipper.
 - **Link says "isn't live"** while you are live: run `yt-dlp -U`, then press Check again. If yt-dlp says YouTube wants a sign-in, wait a while and try again.
+- **"The channel is live now, but yt-dlp couldn't get the video stream"**: install Deno as in step 5, restart Clipper, and press Check again. If it still fails, run `yt-dlp -U`.
 - **"Could not run yt-dlp" or "ffmpeg not found"**: put the full path to the .exe on the Setup page, or fix PATH and reopen VS Code.
 - **Claude key rejected**: make sure the key is from console.anthropic.com and that the account has credit.

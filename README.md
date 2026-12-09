@@ -29,7 +29,7 @@ Built from the "Auto-clipper technical design (OBS, YouTube Live, Windows)" doc.
 
 ### Link mode setup
 
-1. Download **yt-dlp.exe** (free, open source) from the releases page of github.com/yt-dlp/yt-dlp and put it somewhere, e.g. `C:\tools\yt-dlp.exe`. Clipper finds it on PATH or in `C:\tools` by itself; otherwise set its path under Setup > Advanced. YouTube changes often, so update it now and then with `yt-dlp -U`.
+1. Download **yt-dlp.exe** (free, open source) from the releases page of github.com/yt-dlp/yt-dlp and put it somewhere, e.g. `C:\tools\yt-dlp.exe`. Clipper finds it on PATH or in `C:\tools` by itself; otherwise set its path under Setup > Advanced. YouTube changes often, so update it now and then with `yt-dlp -U`. Newer yt-dlp also needs **Deno** (free) to read YouTube video streams: `winget install DenoLand.Deno`, or put `deno.exe` next to `yt-dlp.exe`.
 2. ffmpeg is needed as in OBS mode. whisper.cpp is optional: with it, Claude also knows what's being said on stream.
 3. Paste the channel link, press **Check**, then **Save settings**.
 
