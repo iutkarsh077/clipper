@@ -22,7 +22,7 @@ export interface LinkSourceHooks {
   /** Is it live, and where is the stream? Defaults to yt-dlp. */
   check?: (ytDlpPath: string, link: string) => Promise<LiveCheck>;
   /** ffmpeg input for a stream address. Tests swap in a generated source. */
-  inputArgs?: (hlsUrl: string) => string[];
+  inputArgs?: (hlsUrl: string, audioUrl?: string) => string[];
   /** Read chat with yt-dlp (default true). */
   chat?: boolean;
   pollMs?: number;
@@ -114,7 +114,7 @@ export class LinkSource extends EventEmitter {
     this.capturing = true;
     this.failures = 0;
     this.recorder.reset();
-    this.recorder.start((this.hooks.inputArgs ?? hlsInputArgs)(this.current.hlsUrl));
+    this.recorder.start((this.hooks.inputArgs ?? hlsInputArgs)(this.current.hlsUrl, this.current.audioUrl));
     if (this.hooks.chat ?? true) this.chat.start(`https://www.youtube.com/watch?v=${this.current.videoId}`);
     this.set('reconnecting', 'Starting the recording…');
     return true;
@@ -131,7 +131,7 @@ export class LinkSource extends EventEmitter {
       if (!this.capturing) return;
       if (r.live && r.videoId === this.current?.videoId) {
         this.current = r; // fresh stream address (they expire after a few hours)
-        this.recorder.start((this.hooks.inputArgs ?? hlsInputArgs)(r.hlsUrl));
+        this.recorder.start((this.hooks.inputArgs ?? hlsInputArgs)(r.hlsUrl, r.audioUrl));
         return;
       }
       if (!r.live && /ended|isn't live/.test(r.reason)) break;

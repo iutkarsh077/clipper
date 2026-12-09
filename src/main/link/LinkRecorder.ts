@@ -30,23 +30,25 @@ export interface LinkRecorderOptions {
  * Reading at real-time speed keeps every signal stamped on the same clock.
  */
 export function buildLinkRecorderArgs(inputArgs: string[], runDir: string): string[] {
+  // Sound comes from the last input: the same one as the video, or a separate audio stream.
+  const a = Math.max(0, inputArgs.filter((x) => x === '-i').length - 1);
   return [
     '-hide_banner', '-loglevel', 'info', '-y',
     ...inputArgs,
-    '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy',
+    '-map', '0:v:0', '-map', `${a}:a:0?`, '-c', 'copy',
     '-f', 'segment', '-segment_time', String(SEGMENT_SECONDS), '-segment_format', 'mpegts',
     join(runDir, 'seg_%06d.ts'),
     '-map', '0:v:0', '-vf', `fps=1/${FRAME_EVERY_S},scale=768:-2`, '-q:v', '5',
     '-f', 'image2', join(runDir, 'frame_%06d.jpg'),
-    '-map', '0:a:0', '-ac', '1', '-ar', '16000',
+    '-map', `${a}:a:0`, '-ac', '1', '-ar', '16000',
     '-f', 'segment', '-segment_time', String(CHUNK_SECONDS), '-reset_timestamps', '1',
     join(runDir, 'aud_%06d.wav'),
-    '-map', '0:a:0', '-ac', '1', '-ar', String(LEVEL_RATE), '-f', 's16le', 'pipe:1',
+    '-map', `${a}:a:0`, '-ac', '1', '-ar', String(LEVEL_RATE), '-f', 's16le', 'pipe:1',
   ];
 }
 
-export function hlsInputArgs(hlsUrl: string): string[] {
-  return ['-re', '-i', hlsUrl];
+export function hlsInputArgs(hlsUrl: string, audioUrl?: string): string[] {
+  return audioUrl ? ['-re', '-i', hlsUrl, '-re', '-i', audioUrl] : ['-re', '-i', hlsUrl];
 }
 
 /** "Opening '…seg_000012.ts' for writing" → { kind: 'seg', n: 12 }. */

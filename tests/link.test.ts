@@ -13,9 +13,9 @@ import { memoryStore } from '../src/main/db/Store';
 import { defaultSettings } from '../src/main/settings/Settings';
 import type { HighlightJudge } from '../src/main/ai/HighlightJudge';
 import type { AppSettings, Candidate, Decision } from '../src/shared/types';
-import { liveUrlFor, parseResolveOutput, buildResolveArgs, jsRuntimeArgs } from '../src/main/link/resolve';
+import { liveUrlFor, parseResolveOutput, buildResolveArgs, jsRuntimeArgs, describeFormats, buildFormatListArgs } from '../src/main/link/resolve';
 import { parseLiveChatLine, LiveChatReader } from '../src/main/link/LiveChatReader';
-import { blockPeaks, buildLinkRecorderArgs, parseOpened } from '../src/main/link/LinkRecorder';
+import { blockPeaks, buildLinkRecorderArgs, hlsInputArgs, parseOpened } from '../src/main/link/LinkRecorder';
 import { LinkSource } from '../src/main/link/LinkSource';
 import type { LiveCheck } from '../src/main/link/resolve';
 import { connectedPair, waitFor } from './helpers/harness';
@@ -91,6 +91,29 @@ describe('link: reading yt-dlp answers', () => {
   it('takes the stream address even after extra lines', () => {
     expect(parseResolveOutput(0, 'abc\nis_live\nT\nhttps://a.googlevideo.com/index.m3u8\n', 'WARNING: something minor\n')).toMatchObject({ live: true, hlsUrl: 'https://a.googlevideo.com/index.m3u8' });
   });
+  it('two addresses mean separate video and audio streams', () => {
+    expect(parseResolveOutput(0, 'abc\nis_live\nT\nhttps://g/v/index.m3u8\nhttps://g/a/index.m3u8\n', '')).toEqual({
+      live: true, videoId: 'abc', title: 'T', hlsUrl: 'https://g/v/index.m3u8', audioUrl: 'https://g/a/index.m3u8',
+    });
+  });
+  // Exactly what yt-dlp 2026.12.06 prints when only storyboard pictures came back
+  // (the case on the first Windows test: "Requested format is not available").
+  it('live with only preview pictures says so, and says whether Deno was given', () => {
+    const out = 'abc\nis_live\nFREE FIRE LIVE 2026-12-09 15:54\nNA\n';
+    const err = 'WARNING: Only images are available for download. use --list-formats to see them\nWARNING: Requested format is not available\n';
+    const without = parseResolveOutput(0, out, err);
+    expect(without).toMatchObject({ live: false, reason: expect.stringMatching(/only preview pictures.*didn't find Deno/s) });
+    const withDeno = parseResolveOutput(0, out, err, { deno: 'C:\\tools\\yt-dlp\\deno.exe', formats: 'only preview pictures, no video stream' });
+    expect(withDeno).toMatchObject({ live: false, reason: expect.stringMatching(/gave yt-dlp Deno \(C:\\tools\\yt-dlp\\deno\.exe\).*yt-dlp -v -F/s) });
+  });
+  it('sums up the formats yt-dlp saw', () => {
+    expect(buildFormatListArgs('https://www.youtube.com/watch?v=abc')).toContain('%(formats.:.{format_id,protocol,vcodec,acodec,height})j');
+    expect(describeFormats('[{"format_id": "sb0", "protocol": "mhtml", "vcodec": "none", "acodec": "none"}]')).toBe('only preview pictures, no video stream');
+    expect(describeFormats('[{"format_id": "sb0", "protocol": "mhtml", "vcodec": "none", "acodec": "none"}, {"format_id": "234", "protocol": "m3u8_native", "vcodec": "none", "acodec": "mp4a.40.2"}, {"format_id": "232", "protocol": "m3u8_native", "vcodec": "avc1.4d401f", "acodec": "none", "height": 720}]'))
+      .toBe('3 formats: 1 video-only, 1 audio-only, 1 preview-picture (m3u8_native)');
+    expect(describeFormats('[]')).toBe('no formats at all');
+    expect(describeFormats('NA')).toBeUndefined();
+  });
   it('an error that names a missing JavaScript runtime points to Deno', () => {
     expect(parseResolveOutput(1, '', 'WARNING: Signature solving failed: Some formats may be missing\nERROR: [youtube] abc: Requested format is not available')).toMatchObject({ live: false, reason: expect.stringMatching(/Deno/) });
   });
@@ -154,6 +177,29 @@ describe('link: recorder pieces', () => {
     expect(a).toContain(join('R', 'frame_%06d.jpg'));
     expect(a).toContain(join('R', 'aud_%06d.wav'));
     expect(a[a.length - 1]).toBe('pipe:1');
+  });
+  it('takes sound from a separate audio stream when YouTube splits them', () => {
+    const a = buildLinkRecorderArgs(hlsInputArgs('https://x/v.m3u8', 'https://x/a.m3u8'), 'R');
+    expect(a.slice(4, 10)).toEqual(['-re', '-i', 'https://x/v.m3u8', '-re', '-i', 'https://x/a.m3u8']);
+    expect(a).toContain('1:a:0?');
+    expect(a.filter((x) => x === '1:a:0')).toHaveLength(2);
+    expect(a.filter((x) => /^0:a/.test(x))).toHaveLength(0);
+    expect(buildLinkRecorderArgs(hlsInputArgs('https://x/m.m3u8'), 'R')).toContain('0:a:0?');
+  });
+  it('records a split video + audio pair with real ffmpeg', () => {
+    const dir = tempDir();
+    const v = join(dir, 'v.ts'); const au = join(dir, 'a.ts'); const run = join(dir, 'run'); mkdirSync(run);
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=25:d=12', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25', '-an', '-f', 'mpegts', v]);
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:d=12', '-c:a', 'aac', '-f', 'mpegts', au]);
+    const args = buildLinkRecorderArgs(['-i', v, '-i', au], run);
+    args[args.length - 1] = join(dir, 'levels.raw'); // a file instead of stdout
+    execFileSync('ffmpeg', args, { stdio: 'ignore' });
+    const files = readdirSync(run);
+    const seg = join(run, files.filter((f) => f.startsWith('seg_')).sort()[0]);
+    const streams = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', seg]).toString().split(/\s+/).filter(Boolean);
+    expect(streams).toEqual(expect.arrayContaining(['video', 'audio']));
+    expect(files.some((f) => f.startsWith('aud_'))).toBe(true);
+    expect(files.some((f) => f.startsWith('frame_'))).toBe(true);
   });
   it('finds opened segments and speech chunks in ffmpeg output', () => {
     expect(parseOpened("[segment @ 0x1] Opening 'C:\\Temp\\clipper\\link\\video\\run1\\seg_000003.ts' for writing")).toEqual({ kind: 'seg', n: 3, path: 'C:\\Temp\\clipper\\link\\video\\run1\\seg_000003.ts' });
