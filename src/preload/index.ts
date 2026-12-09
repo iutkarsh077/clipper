@@ -22,6 +22,7 @@ const api: ClipperApi = {
   revealClip: (id) => ipcRenderer.invoke('clip:reveal', id),
   models: () => ipcRenderer.invoke('models'),
   testDatabase: (url) => ipcRenderer.invoke('db:test', url),
+  checkLink: (link) => ipcRenderer.invoke('link:check', link),
   on: ((channel: string, cb: (payload: unknown) => void) => {
     const fn = (_e: unknown, payload: unknown) => cb(payload);
     ipcRenderer.on(channel, fn);

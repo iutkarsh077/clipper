@@ -107,6 +107,12 @@ export interface ClipCutterOptions {
 interface Pending { req: ClipRequest; resolve: (r: ClipRow) => void; reject: (e: Error) => void; }
 
 /**
+ * Link mode's stand-in for OBS's Replay Buffer: returns a file of recent
+ * stream that starts at clock time fileStart and covers at least `from`.
+ */
+export type RecentSaver = (from: number) => Promise<{ path: string; fileStart: number }>;
+
+/**
  * Saves OBS's Replay Buffer, maps clip times onto the saved file, and cuts
  * MP4 + JPG with ffmpeg. One SaveReplayBuffer serves every queued clip it
  * covers (design §2 step 10.5).
@@ -116,6 +122,7 @@ interface Pending { req: ClipRequest; resolve: (r: ClipRow) => void; reject: (e:
 export class ClipCutter extends EventEmitter {
   private queue: Pending[] = [];
   private busy = false;
+  private saver: RecentSaver | null = null;
 
   constructor(
     private obs: ObsApi,
@@ -126,7 +133,10 @@ export class ClipCutter extends EventEmitter {
 
   configure(opts: Partial<ClipCutterOptions>) { this.opts = { ...this.opts, ...opts }; }
 
-  pending() { return this.queue.length; }
+  pending() { return this.queue.length + (this.busy ? 1 : 0); }
+
+  /** Use a link-mode recording instead of OBS (null switches back to OBS). */
+  setSaver(saver: RecentSaver | null) { this.saver = saver; }
 
   /** Queue a clip; resolves once its MP4 is on disk. */
   cut(req: ClipRequest): Promise<ClipRow> {
@@ -153,7 +163,12 @@ export class ClipCutter extends EventEmitter {
   private async processBatch(batch: Pending[]) {
     let saved: { path: string; fileEnd: number; durationS: number };
     try {
-      saved = await this.saveReplay();
+      if (this.saver) {
+        const from = Math.min(...batch.map((p) => p.req.clipStart));
+        const r = await this.saver(from);
+        const durationS = await this.probeDuration(r.path);
+        saved = { path: r.path, fileEnd: r.fileStart + durationS * 1000, durationS };
+      } else saved = await this.saveReplay();
     } catch (e) {
       for (const p of batch) p.reject(e as Error);
       return;
@@ -166,7 +181,7 @@ export class ClipCutter extends EventEmitter {
         p.reject(e as Error);
       }
     }
-    if (this.opts.deleteReplayAfterCut && !this.queue.length) {
+    if ((this.opts.deleteReplayAfterCut || this.saver) && !this.queue.length) {
       try { rmSync(saved.path, { force: true }); } catch (e) { log.warn(`Could not delete replay ${saved.path}: ${e}`); }
     }
   }
@@ -219,7 +234,7 @@ export class ClipCutter extends EventEmitter {
 
   private async cutOne(req: ClipRequest, saved: { path: string; fileEnd: number; durationS: number }): Promise<ClipRow> {
     const plan = planCut(saved.fileEnd, saved.durationS, req.clipStart, req.clipEnd);
-    if (!plan) throw new Error('The moment is no longer in the Replay Buffer. Raise Maximum Replay Time in OBS.');
+    if (!plan) throw new Error(this.saver ? 'That moment is no longer in the recording (it keeps the last 6 minutes).' : 'The moment is no longer in the Replay Buffer. Raise Maximum Replay Time in OBS.');
     if (plan.truncated) log.warn(`Clip "${req.title}" trimmed to fit the replay file`);
     const dir = join(this.opts.clipsDir, req.sessionId);
     mkdirSync(dir, { recursive: true });

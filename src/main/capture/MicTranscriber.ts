@@ -51,6 +51,25 @@ export function parseWhisperJson(json: string): WhisperSegment[] {
   return out;
 }
 
+/**
+ * Runs whisper.cpp on one WAV chunk, pushes its lines to the store stamped
+ * from chunkStart, and deletes the chunk and whisper's JSON afterwards.
+ */
+export async function transcribeChunk(
+  o: { whisperPath: string; whisperModelPath: string }, wav: string, chunkStart: number, store: SignalStore,
+) {
+  const outBase = wav.replace(/\.wav$/, '');
+  try {
+    const r = await run(o.whisperPath, ['-m', o.whisperModelPath, '-f', wav, '-oj', '-of', outBase, '-np', '-nt'], { timeoutMs: 30_000 });
+    if (r.code !== 0) throw new Error(r.stderr.trim().slice(-300));
+    const segs = parseWhisperJson(readFileSync(`${outBase}.json`, 'utf8'));
+    for (const s of segs) store.pushTranscript({ ts: chunkStart + s.fromMs, text: s.text });
+  } finally {
+    rmSync(wav, { force: true });
+    rmSync(`${outBase}.json`, { force: true });
+  }
+}
+
 /** Parses `ffmpeg -list_devices true -f dshow -i dummy` output into audio device names. */
 export function parseDshowAudioDevices(stderr: string): string[] {
   const names: string[] = [];
@@ -132,17 +151,7 @@ export class MicTranscriber extends EventEmitter {
   /** Transcribe chunk N and push its lines; exposed for tests. */
   async transcribe(n: number) {
     const wav = join(this.opts.tempDir, `mic_${String(n).padStart(6, '0')}.wav`);
-    const outBase = wav.replace(/\.wav$/, '');
-    const chunkStart = this.audioStart + n * CHUNK_SECONDS * 1000;
-    try {
-      const r = await run(this.opts.whisperPath, ['-m', this.opts.whisperModelPath, '-f', wav, '-oj', '-of', outBase, '-np', '-nt'], { timeoutMs: 30_000 });
-      if (r.code !== 0) throw new Error(r.stderr.trim().slice(-300));
-      const segs = parseWhisperJson(readFileSync(`${outBase}.json`, 'utf8'));
-      for (const s of segs) this.store.pushTranscript({ ts: chunkStart + s.fromMs, text: s.text });
-    } finally {
-      rmSync(wav, { force: true });
-      rmSync(`${outBase}.json`, { force: true });
-    }
+    await transcribeChunk(this.opts, wav, this.audioStart + n * CHUNK_SECONDS * 1000, this.store);
   }
 
   async stop() {

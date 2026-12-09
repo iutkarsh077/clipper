@@ -20,6 +20,24 @@ Built from the "Auto-clipper technical design (OBS, YouTube Live, Windows)" doc.
 - **The clip list, titles, your keep/delete reviews and Claude's decisions** are in MongoDB, in the `clipper` database (collections `sessions`, `candidates`, `clips`).
 - If MongoDB isn't running when Clipper starts, Clipper still cuts clips into the folder, shows a warning, and keeps the list in memory until you close it.
 
+## Two ways to use it
+
+- **OBS mode** (default): Clipper runs next to OBS on the streaming PC. Sessions start when you go live in OBS, and clips come from OBS's Replay Buffer. Needs the OBS settings below.
+- **Link mode**: paste a YouTube channel link (like `https://www.youtube.com/@yourchannel`) or a live video link on the Setup page and choose "A YouTube link". Clipper checks the link every minute; when it's live, Clipper records the stream and reads its live chat on this PC, runs the same trigger and Claude judge, and cuts MP4 clips into your clips folder. No OBS, no Google sign-in. It works on any PC, not just the one streaming.
+
+### Link mode setup
+
+1. Download **yt-dlp.exe** (free, open source) from the releases page of github.com/yt-dlp/yt-dlp and put it somewhere, e.g. `C:\tools\yt-dlp.exe`. Set its path on the Setup page (or leave `yt-dlp` if it's on your PATH). YouTube changes often, so update it now and then with `yt-dlp -U`.
+2. ffmpeg is needed as in OBS mode. whisper.cpp is optional: with it, Claude also knows what's being said on stream.
+3. Paste the channel link, press **Check**, then **Save settings**.
+
+How it works: yt-dlp finds the live stream's address; one ffmpeg process reads it in real time and keeps the last 6 minutes as 10-second pieces in your temp folder, saves a small picture every 2 s for Claude, 5-second audio pieces for whisper, and a loudness feed. yt-dlp also follows the live chat. Clips are cut from the recorded pieces with the same frame-exact cut as OBS mode, and the pieces are deleted when the stream ends.
+
+Things to know:
+- Clips start a few seconds behind the real stream, like any viewer's player. Chat lines up with the video by itself, so the "stream latency" setting is only used in OBS mode.
+- Only public live streams work (not members-only or private ones).
+- Downloading streams you don't own can break YouTube's terms. It's safest to use link mode on your own channel, or with the creator's permission.
+
 ## OBS settings (once)
 
 - Tools > WebSocket Server Settings: enable, port 4455, enable authentication, copy the password.
@@ -90,7 +108,7 @@ Or let GitHub build it: push a version tag (`git tag v0.1.0 && git push origin v
 
 ## What has been tested, and what to check on your PC
 
-Tested on a Linux build machine (95 tests): the trigger engine, chat parsing and the streamList/polling fallback with fake YouTube responses, the mic recorder with a stand-in whisper, the Claude request shape and responses with a stubbed API, and the full stream → trigger → Claude → clip path against a fake OBS server with real ffmpeg, including exact cut offsets. The database code is tested against an in-memory stand-in for MongoDB that checks the exact driver calls.
+Tested on a Linux build machine (108 tests): the trigger engine, chat parsing and the streamList/polling fallback with fake YouTube responses, the mic recorder with a stand-in whisper, the Claude request shape and responses with a stubbed API, and the full stream → trigger → Claude → clip path against a fake OBS server with real ffmpeg, including exact cut offsets. The database code is tested against an in-memory stand-in for MongoDB that checks the exact driver calls. Link mode is tested end to end on a generated stream in real time: recording, the loud moment triggering, the judge being asked, and the clip's first frame matching the audio burst to within a second.
 
 Not tested yet, because they need your PC or your accounts:
 
@@ -98,6 +116,7 @@ Not tested yet, because they need your PC or your accounts:
 - Your mic through ffmpeg's dshow input and real whisper.cpp transcription speed.
 - YouTube sign-in and live chat during a real stream.
 - Real Claude API calls (no API key was used and nothing was spent).
+- Link mode against real YouTube: yt-dlp finding a live stream, reading its live chat, and ffmpeg reading YouTube's stream address. Locally, the recorder was tested on a generated 30 s stream (including as an HLS playlist), and the chat reader on yt-dlp's chat file format.
 - A real MongoDB server (none could be run on the build machine).
 - The Electron window itself, the installer and auto-update.
 - Hotkey-to-MP4 time: about 10.5 s for a 1080p clip on a slow cloud CPU; the design target is under 10 s.

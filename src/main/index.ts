@@ -20,6 +20,8 @@ import { TriggerEngine } from './signals/TriggerEngine';
 import { HighlightJudge } from './ai/HighlightJudge';
 import { ClipCutter, trimClip } from './clips/ClipCutter';
 import { SessionManager } from './session/SessionManager';
+import { LinkSource, type LinkSourceOptions } from './link/LinkSource';
+import { checkLive } from './link/resolve';
 import { connectMongo, memoryStore, redactMongoUrl, type Store } from './db/Store';
 import { SettingsStore, defaultSettings } from './settings/Settings';
 import { Secrets } from './settings/Secrets';
@@ -83,7 +85,13 @@ app.whenReady().then(async () => {
     return judge;
   };
 
-  const sessions = new SessionManager({ obs, clock, store, trigger, frames, levels, mic, cutter, db, settings: () => settings.get(), chat: getChat, judge: getJudge });
+  const linkOpts = (s: AppSettings): LinkSourceOptions => ({
+    link: s.youtubeLink, ytDlpPath: s.ytDlpPath, ffmpegPath: s.ffmpegPath,
+    whisperPath: s.whisperPath, whisperModelPath: s.whisperModelPath, workDir: join(tmpdir(), 'clipper', 'link'),
+  });
+  const link = new LinkSource(store, clock, linkOpts(s0));
+
+  const sessions = new SessionManager({ obs, clock, store, trigger, frames, levels, mic, cutter, db, settings: () => settings.get(), chat: getChat, judge: getJudge, link });
 
   const send = (channel: string, payload: unknown) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); };
   const snapshot = () => sessions.snapshot({ hasApiKey: secrets.has('anthropicApiKey'), hasGoogleToken: secrets.has('googleRefreshToken'), database: db.kind, databaseDetail: dbProblem });
@@ -111,6 +119,8 @@ app.whenReady().then(async () => {
     mic.opts = micOpts();
     trigger.opts = { ...trigger.opts, threshold: s.triggerThreshold };
     registerHotkeys(s);
+    link.configure(linkOpts(s));
+    void sessions.applyMode();
   };
 
   const clipNow = async () => {
@@ -190,6 +200,10 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('clip:reveal', async (_e, id: string) => { const row = await db.getClip(id); if (row) shell.showItemInFolder(row.path); });
   ipcMain.handle('models', () => MODELS);
+  ipcMain.handle('link:check', async (_e, input: string) => {
+    const r = await checkLive(settings.get().ytDlpPath, String(input));
+    return r.live ? { live: true, title: r.title } : { live: false, reason: r.reason };
+  });
   ipcMain.handle('db:test', async (_e, url: string) => {
     try {
       const t = await connectMongo(String(url), 4000);

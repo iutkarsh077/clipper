@@ -15,6 +15,7 @@ import type { TriggerEngine } from '../signals/TriggerEngine';
 import type { HighlightJudge, JudgeError } from '../ai/HighlightJudge';
 import type { ClipCutter } from '../clips/ClipCutter';
 import type { Store } from '../db/Store';
+import type { LinkSource } from '../link/LinkSource';
 
 export interface SessionDeps {
   obs: ObsClient;
@@ -31,6 +32,8 @@ export interface SessionDeps {
   chat: () => YouTubeChatClient | null;
   /** Returns a judge when an API key is saved, else null. */
   judge: () => HighlightJudge | null;
+  /** Link mode: records a YouTube link on this PC instead of using OBS. */
+  link?: LinkSource | null;
 }
 
 /**
@@ -51,10 +54,18 @@ export class SessionManager extends EventEmitter {
   private recorder: WriteStream | null = null;
   private unsubRecorder: (() => void) | null = null;
   private status: Partial<StatusSnapshot> = { youtube: 'not-connected', mic: 'off' };
+  /** Which source the current session uses. */
+  private sessionMode: 'obs' | 'link' = 'obs';
+  /**
+   * Link mode: how far behind real time the trigger scores. Chat is fetched
+   * every few seconds, so give it time to arrive.
+   */
+  linkLagMs = 8_000;
 
   constructor(private d: SessionDeps) {
     super();
     d.obs.on('StreamStateChanged', (e: { outputActive: boolean; outputState: string }) => {
+      if (this.mode() !== 'obs') return;
       if (e.outputActive && !this.streaming) void this.startSession();
       else if (!e.outputActive && this.streaming && e.outputState !== 'OBS_WEBSOCKET_OUTPUT_RECONNECTING') void this.stopSession();
     });
@@ -66,10 +77,43 @@ export class SessionManager extends EventEmitter {
     d.trigger.on('candidate', (c: Candidate) => this.enqueueJudge(c));
     d.cutter.on('clip', (row: ClipRow) => this.emit('clip', row));
     d.mic.on('state', (s: 'running' | 'error' | 'off', detail?: string) => { this.status.mic = s; this.status.micDetail = detail; this.pushStatus(); });
+    const link = d.link;
+    if (link) {
+      link.on('live', () => { if (this.mode() === 'link' && !this.streaming) void this.startSession(); });
+      link.on('ended', () => { if (this.streaming && this.sessionMode === 'link') void this.stopSession(); });
+      link.on('changed', () => this.pushStatus());
+      link.chat.on('state', (st: 'live' | 'error' | 'off', detail?: string) => {
+        if (this.sessionMode !== 'link') return;
+        this.status.youtube = st === 'live' ? 'live' : st === 'error' ? 'error' : 'waiting-for-broadcast';
+        this.status.youtubeDetail = detail;
+        this.pushStatus();
+      });
+    }
+  }
+
+  private mode(): 'obs' | 'link' { return this.d.settings().sourceMode === 'link' && this.d.link ? 'link' : 'obs'; }
+
+  /**
+   * Call after settings change: starts watching the YouTube link in link
+   * mode, or stops that and goes back to following OBS.
+   */
+  async applyMode() {
+    const link = this.d.link;
+    if (!link) return;
+    if (this.mode() === 'link') {
+      if (this.streaming && this.sessionMode === 'obs') await this.stopSession();
+      link.watch();
+    } else {
+      link.unwatch();
+      if (this.streaming && this.sessionMode === 'link') await this.stopSession();
+      if (this.d.obs.getState() === 'connected') await this.onObsConnected();
+    }
+    this.pushStatus();
   }
 
   /** Called on every (re)connect: pick up a stream that is already live. */
   private async onObsConnected() {
+    if (this.mode() !== 'obs') return;
     try {
       const rb = await this.d.obs.call('GetReplayBufferStatus');
       this.replayActive = rb.outputActive;
@@ -83,7 +127,9 @@ export class SessionManager extends EventEmitter {
 
   async startSession() {
     if (this.streaming) return;
+    if (this.mode() === 'link') return this.startLinkSession();
     this.streaming = true;
+    this.sessionMode = 'obs';
     const s = this.d.settings();
     const now = this.d.clock.now();
     // 1. Replay Buffer must be running.
@@ -125,8 +171,32 @@ export class SessionManager extends EventEmitter {
     this.pushStatus();
   }
 
+  /** Link mode: the channel went live, so record it here and run the same pipeline. */
+  private async startLinkSession() {
+    const link = this.d.link!;
+    this.streaming = true;
+    this.sessionMode = 'link';
+    const s = this.d.settings();
+    const now = this.d.clock.now();
+    this.sessionId = newId();
+    this.sessionCost = 0;
+    this.judgePaused = null;
+    await this.save(this.d.db.insertSession({ id: this.sessionId, started_at: now, model: s.model }));
+    if (link.videoId) void this.save(this.d.db.setBroadcastId(this.sessionId, link.videoId));
+    log.info(`Session ${this.sessionId} started from link (${link.videoId}, model ${s.model})`);
+    this.d.store.clear();
+    if (s.recordSignals) this.startRecorder(s);
+    this.d.cutter.setSaver((from) => link.saveRecent(from));
+    this.status.youtube = 'waiting-for-broadcast';
+    link.beginCapture();
+    this.d.trigger.opts = { threshold: s.triggerThreshold, sweeps: s.autoClip && !!this.d.judge(), lagMs: this.linkLagMs };
+    this.d.trigger.start(this.sessionId);
+    this.pushStatus();
+  }
+
   async stopSession() {
     if (!this.streaming) return;
+    if (this.sessionMode === 'link') return this.stopLinkSession();
     this.streaming = false;
     const leftovers = this.d.trigger.stop();
     for (const c of leftovers) this.enqueueJudge(c);
@@ -148,12 +218,32 @@ export class SessionManager extends EventEmitter {
     this.pushStatus();
   }
 
+  private async stopLinkSession() {
+    const link = this.d.link!;
+    this.streaming = false;
+    const leftovers = this.d.trigger.stop();
+    for (const c of leftovers) this.enqueueJudge(c);
+    await link.endCapture();
+    await this.judging;
+    while (this.d.cutter.pending()) await new Promise((r) => setTimeout(r, 200));
+    this.d.cutter.setSaver(null);
+    link.cleanup();
+    if (this.sessionId) await this.save(this.d.db.endSession(this.sessionId, this.d.clock.now()));
+    log.info(`Session ${this.sessionId} ended; cost $${this.sessionCost.toFixed(4)}`);
+    this.stopRecorder();
+    this.sessionId = null;
+    this.sessionMode = 'obs';
+    this.status.youtube = 'not-connected';
+    this.pushStatus();
+  }
+
   // --- manual clip (hotkey) -------------------------------------------------
 
   /** "Clip last 60 s" (M1). Works with or without a live session. */
   async clipNow(): Promise<ClipRow> {
     const s = this.d.settings();
     const now = this.d.clock.now();
+    if (this.mode() === 'link' && !this.d.link?.isCapturing) throw new Error("Nothing is being recorded: the YouTube link isn't live right now.");
     const sessionId = this.sessionId ?? await this.manualSessionId(now);
     const row = await this.d.cutter.cut({
       sessionId, candidateId: null,
@@ -304,6 +394,10 @@ export class SessionManager extends EventEmitter {
       queuedCandidates: this.d.trigger.queue.size + this.judgeQueue,
       hasApiKey: extra.hasApiKey,
       hasGoogleToken: extra.hasGoogleToken,
+      source: this.mode(),
+      link: this.d.link && this.mode() === 'link'
+        ? { state: this.d.link.state, detail: this.d.link.detail, title: this.d.link.isCapturing ? this.d.link.title : undefined }
+        : undefined,
       database: extra.database ?? 'memory',
       databaseDetail: extra.databaseDetail,
     };

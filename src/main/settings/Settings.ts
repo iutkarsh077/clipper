@@ -27,6 +27,9 @@ export function defaultSettings(home: string, tempDir: string): AppSettings {
     googleClientId: '',
     recordSignals: true,
     mongoUrl: 'mongodb://127.0.0.1:27017/clipper',
+    sourceMode: 'obs',
+    youtubeLink: '',
+    ytDlpPath: 'yt-dlp',
   };
 }
 

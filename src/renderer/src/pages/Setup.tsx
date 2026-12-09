@@ -17,6 +17,7 @@ export function SetupPage({ status }: { status: StatusSnapshot | null }) {
   const [mics, setMics] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
   const [dbMsg, setDbMsg] = useState<string | null>(null);
+  const [linkMsg, setLinkMsg] = useState<string | null>(null);
 
   useEffect(() => { void api.getSettings().then(setS); void api.listMicDevices().then(setMics); }, []);
   useEffect(() => { if (status?.obs === 'connected') void api.checkObsSettings().then(setChecks); }, [status?.obs]);
@@ -29,6 +30,28 @@ export function SetupPage({ status }: { status: StatusSnapshot | null }) {
 
   return (
     <>
+      <div className="card">
+        <h2>Where the stream comes from</h2>
+        <div className="row">
+          <label style={{ margin: 0 }}><input type="radio" checked={s.sourceMode === 'obs'} onChange={() => set('sourceMode', 'obs')} style={{ width: 'auto', marginRight: 6 }} />OBS on this PC</label>
+          <label style={{ margin: 0 }}><input type="radio" checked={s.sourceMode === 'link'} onChange={() => set('sourceMode', 'link')} style={{ width: 'auto', marginRight: 6 }} />A YouTube link</label>
+        </div>
+        {s.sourceMode === 'link' ? (
+          <>
+            <p className="muted">Clipper checks the link every minute. When the channel goes live it records the stream and reads its chat on this PC with yt-dlp (free), and cuts clips into your clips folder. OBS isn't needed. Use it on your own channel, or with the creator's permission.</p>
+            <Field label="YouTube channel or live link" hint="For example https://www.youtube.com/@yourchannel">
+              <div className="row">
+                <input value={s.youtubeLink} onChange={txt('youtubeLink')} style={{ flex: 1, width: 'auto' }} placeholder="https://www.youtube.com/@yourchannel" />
+                <button onClick={async () => { setLinkMsg('Checking…'); const r = await api.checkLink(s.youtubeLink); setLinkMsg(r.live ? `Live now: ${r.title}` : r.reason ?? 'Not live.'); }}>Check</button>
+              </div>
+            </Field>
+            {linkMsg && <p className="muted">{linkMsg}</p>}
+            <Field label="yt-dlp.exe path" hint="From github.com/yt-dlp/yt-dlp releases. Keep it updated, since YouTube changes often."><input value={s.ytDlpPath} onChange={txt('ytDlpPath')} /></Field>
+            <p className="muted">ffmpeg (section 4) is also needed. Whisper is optional: with it, Claude also gets what's being said.</p>
+          </>
+        ) : <p className="muted">Clipper follows OBS: a session starts when you go live and clips come from OBS's Replay Buffer.</p>}
+      </div>
+
       <div className="card">
         <h2>1. OBS</h2>
         <p className="muted">In OBS: Tools &gt; WebSocket Server Settings. Turn on the server, keep port 4455, turn on authentication and copy the password here.</p>

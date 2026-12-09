@@ -45,20 +45,28 @@ export function Dashboard({ status, onOpenSetup }: { status: StatusSnapshot | nu
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <div className="row">
-            <Pill state={obsState} label={`OBS ${status.obs}`} detail={status.obsError} />
-            <Pill state={status.streaming ? 'ok' : 'off'} label={status.streaming ? 'Live' : 'Not streaming'} />
-            <Pill state={status.replayBuffer ? 'ok' : 'warn'} label={status.replayBuffer ? 'Replay Buffer on' : 'Replay Buffer off'} />
+            {status.source === 'link' ? (
+              <Pill state={status.link?.state === 'recording' ? 'ok' : status.link?.state === 'error' ? 'bad' : status.link?.state === 'reconnecting' ? 'warn' : 'off'}
+                label={status.link?.state === 'recording' ? `Recording: ${status.link.title ?? 'live'}` : `Link: ${status.link?.state ?? 'off'}`} detail={status.link?.detail} />
+            ) : (
+              <>
+                <Pill state={obsState} label={`OBS ${status.obs}`} detail={status.obsError} />
+                <Pill state={status.streaming ? 'ok' : 'off'} label={status.streaming ? 'Live' : 'Not streaming'} />
+                <Pill state={status.replayBuffer ? 'ok' : 'warn'} label={status.replayBuffer ? 'Replay Buffer on' : 'Replay Buffer off'} />
+              </>
+            )}
             <Pill state={yt} label={`YouTube: ${status.youtube.replace(/-/g, ' ')}`} detail={status.youtubeDetail} />
             <Pill state={mic} label={`Mic: ${status.mic}`} detail={status.micDetail} />
             <Pill state={judge} label={`Auto-clip: ${status.judge}`} detail={status.judgeDetail} />
           </div>
-          <button className="primary" onClick={clipNow} disabled={clipping || status.obs !== 'connected'}>
+          <button className="primary" onClick={clipNow} disabled={clipping || (status.source === 'link' ? status.link?.state !== 'recording' : status.obs !== 'connected')}>
             {clipping ? 'Cutting…' : `Clip last ${settings.manualClipSeconds} s`}
           </button>
         </div>
         <p className="muted" style={{ marginBottom: 0 }}>
           Hotkey <span className="kbd">{settings.hotkey.replace("CommandOrControl", "Ctrl")}</span> clips the last {settings.manualClipSeconds} s from anywhere. <span className="kbd">Ctrl+Shift+M</span> marks a moment for tuning.
-          {status.obs !== 'connected' && <> <a href="#" onClick={onOpenSetup}>Connect OBS in Setup.</a></>}
+          {status.source === 'obs' && status.obs !== 'connected' && <> <a href="#" onClick={onOpenSetup}>Connect OBS in Setup.</a></>}
+          {status.source === 'link' && status.link?.state !== 'recording' && <> {status.link?.detail ?? ''} <a href="#" onClick={onOpenSetup}>Link settings</a></>}
         </p>
         {status.judgeDetail && status.judge !== 'ready' && <p style={{ color: 'var(--warn)', marginBottom: 0 }}>{status.judgeDetail}</p>}
         {status.database === 'memory' && <p style={{ color: 'var(--warn)', marginBottom: 0 }}>{status.databaseDetail ?? 'MongoDB is not connected, so the clip list resets when Clipper closes.'} <a href="#" onClick={onOpenSetup}>Database settings</a></p>}

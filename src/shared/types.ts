@@ -37,6 +37,9 @@ export interface AppSettings {
   googleClientId: string;         // OAuth desktop client from the user's own Google Cloud project
   recordSignals: boolean;         // write signals to a JSONL file for the replay harness
   mongoUrl: string;               // MongoDB connection string (default mongodb://127.0.0.1:27017/clipper)
+  sourceMode: 'obs' | 'link';     // follow OBS, or record a YouTube link on this PC
+  youtubeLink: string;            // link mode: channel (https://www.youtube.com/@name) or live video link
+  ytDlpPath: string;              // "yt-dlp" if on PATH
 }
 
 export type ObsConnState = 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -118,6 +121,8 @@ export interface StatusSnapshot {
   queuedCandidates: number;
   hasApiKey: boolean;
   hasGoogleToken: boolean;
+  source: 'obs' | 'link';
+  link?: { state: 'off' | 'checking' | 'waiting' | 'recording' | 'reconnecting' | 'error'; detail?: string; title?: string };
   database: 'mongo' | 'memory';  // 'memory' = MongoDB not reachable, list resets on close
   databaseDetail?: string;
 }
@@ -148,6 +153,7 @@ export interface ClipperApi {
   revealClip(id: string): Promise<void>;
   models(): Promise<ModelInfo[]>;
   testDatabase(url: string): Promise<{ ok: boolean; error?: string }>;
+  checkLink(link: string): Promise<{ live: boolean; title?: string; reason?: string }>;
   on(channel: 'status', cb: (s: StatusSnapshot) => void): () => void;
   on(channel: 'signal', cb: (t: SignalTick) => void): () => void;
   on(channel: 'clip:created', cb: (e: ClipCreatedEvent) => void): () => void;
