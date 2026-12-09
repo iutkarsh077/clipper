@@ -138,6 +138,8 @@ export interface ClipperApi {
   clipNow(): Promise<{ ok: boolean; error?: string }>;
   listClips(sessionId?: string): Promise<ClipRow[]>;
   listSessions(): Promise<SessionRow[]>;
+  /** Of the auto clips you reviewed (kept or deleted), how many you kept. */
+  keepRate(sessionId?: string): Promise<{ auto: number; kept: number; rate: number }>;
   updateClip(id: string, patch: { title?: string; status?: ClipRow['status']; feedback?: number | null }): Promise<ClipRow | null>;
   trimClip(id: string, startS: number, endS: number): Promise<{ ok: boolean; error?: string; clip?: ClipRow }>;
   revealClip(id: string): Promise<void>;

@@ -16,6 +16,7 @@ const api: ClipperApi = {
   clipNow: () => ipcRenderer.invoke('clip:now'),
   listClips: (sessionId) => ipcRenderer.invoke('clips:list', sessionId),
   listSessions: () => ipcRenderer.invoke('sessions:list'),
+  keepRate: (sessionId) => ipcRenderer.invoke('clips:keepRate', sessionId),
   updateClip: (id, patch) => ipcRenderer.invoke('clip:update', id, patch),
   trimClip: (id, a, b) => ipcRenderer.invoke('clip:trim', id, a, b),
   revealClip: (id) => ipcRenderer.invoke('clip:reveal', id),

@@ -9,8 +9,12 @@ export function ClipsPage() {
   const [clips, setClips] = useState<ClipRow[]>([]);
   const [selId, setSelId] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
+  const [keep, setKeep] = useState<{ auto: number; kept: number; rate: number } | null>(null);
 
-  const reload = async (sid = sessionId) => setClips(await api.listClips(sid || undefined));
+  const reload = async (sid = sessionId) => {
+    setClips(await api.listClips(sid || undefined));
+    setKeep(await api.keepRate(sid || undefined));
+  };
 
   useEffect(() => {
     void api.listSessions().then(setSessions);
@@ -23,8 +27,9 @@ export function ClipsPage() {
 
   const patch = async (id: string, p: Parameters<typeof api.updateClip>[1]) => {
     const row = await api.updateClip(id, p);
-    if (p.status === 'deleted') { setClips((x) => x.filter((c) => c.id !== id)); setSelId(null); return; }
+    if (p.status === 'deleted') { setClips((x) => x.filter((c) => c.id !== id)); setSelId(null); setKeep(await api.keepRate(sessionId || undefined)); return; }
     if (row) setClips((x) => x.map((c) => (c.id === id ? row : c)));
+    if (p.status) setKeep(await api.keepRate(sessionId || undefined));
   };
 
   return (
@@ -35,6 +40,7 @@ export function ClipsPage() {
             <option value="">All streams</option>
             {sessions.map((s) => <option key={s.id} value={s.id}>{fmtDate(s.started_at)}{s.model !== 'manual' ? ` · ${fmtUsd(s.cost_usd)}` : ' · manual clips'}</option>)}
           </select>
+          {keep && keep.auto > 0 && <span className="muted" title="Auto clips you kept, out of the ones you kept or deleted">Kept {keep.kept} of {keep.auto} auto clips ({Math.round(keep.rate * 100)}%)</span>}
         </div>
         {!clips.length && <p className="muted">No clips here yet.</p>}
         <div className="clips">

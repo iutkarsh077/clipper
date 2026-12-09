@@ -3,7 +3,7 @@ import { autoUpdater } from 'electron-updater';
 import { join, resolve, sep } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { existsSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import type { AppSettings, ClipRow } from '@shared/types';
 import { MODELS } from '@shared/models';
 import { systemClock } from './core/clock';
@@ -18,7 +18,7 @@ import { GoogleTokenSource, runLoopbackOAuth } from './chat/GoogleAuth';
 import { SignalStore } from './signals/SignalStore';
 import { TriggerEngine } from './signals/TriggerEngine';
 import { HighlightJudge } from './ai/HighlightJudge';
-import { ClipCutter, trimFile } from './clips/ClipCutter';
+import { ClipCutter, trimClip } from './clips/ClipCutter';
 import { SessionManager } from './session/SessionManager';
 import { Db } from './db/Db';
 import { SettingsStore, defaultSettings } from './settings/Settings';
@@ -158,6 +158,7 @@ app.whenReady().then(() => {
   ipcMain.handle('clip:now', async () => { const r = await clipNow(); return r.ok ? { ok: true } : r; });
   ipcMain.handle('clips:list', (_e, sessionId?: string) => db.listClips(sessionId));
   ipcMain.handle('sessions:list', () => db.listSessions());
+  ipcMain.handle('clips:keepRate', (_e, sessionId?: string) => db.keepRate(sessionId || undefined));
   ipcMain.handle('clip:update', (_e, id: string, patch: { title?: string; status?: ClipRow['status']; feedback?: number | null }) => {
     // The renderer may change only these three fields (never a file path).
     const safe: { title?: string; status?: ClipRow['status']; feedback?: number | null } = {};
@@ -165,20 +166,16 @@ app.whenReady().then(() => {
     if (patch.status === 'new' || patch.status === 'kept' || patch.status === 'deleted') safe.status = patch.status;
     if (patch.feedback === null || patch.feedback === 1 || patch.feedback === -1) safe.feedback = patch.feedback;
     const row = db.updateClip(id, safe) ?? null;
-    if (row && safe.status === 'deleted') { rmSync(row.path, { force: true }); if (row.thumb_path) rmSync(row.thumb_path, { force: true }); }
+    if (row && safe.status === 'deleted') for (const f of [row.path, row.thumb_path]) if (f) { try { rmSync(f, { force: true }); } catch (e) { log.warn(`Could not delete ${f}: ${e}`); } }
     return row;
   });
   ipcMain.handle('clip:trim', async (_e, id: string, startS: number, endS: number) => {
     const row = db.getClip(id);
     if (!row) return { ok: false, error: 'Clip not found' };
-    if (!(endS - startS >= 1)) return { ok: false, error: 'Choose an end at least 1 s after the start.' };
-    const tmp = row.path.replace(/\.mp4$/, '.trim.mp4');
     try {
-      await trimFile(settings.get().ffmpegPath, row.path, startS, endS, tmp);
-      renameSync(tmp, row.path);
-      const clip = db.updateClip(id, { start_ts: row.start_ts + Math.round(startS * 1000), end_ts: row.start_ts + Math.round(endS * 1000) });
-      return { ok: true, clip };
-    } catch (e) { rmSync(tmp, { force: true }); return { ok: false, error: (e as Error).message }; }
+      const t = await trimClip(settings.get().ffmpegPath, row, Number(startS), Number(endS));
+      return { ok: true, clip: db.updateClip(id, t) };
+    } catch (e) { return { ok: false, error: (e as Error).message }; }
   });
   ipcMain.handle('clip:reveal', (_e, id: string) => { const row = db.getClip(id); if (row) shell.showItemInFolder(row.path); });
   ipcMain.handle('models', () => MODELS);
@@ -198,7 +195,18 @@ app.whenReady().then(() => {
 
   if (app.isPackaged) autoUpdater.checkForUpdatesAndNotify().catch((e) => log.warn(`Update check failed: ${e}`));
 
-  app.on('before-quit', () => { globalShortcut.unregisterAll(); void sessions.stopSession(); });
+  // Finish a live session before quitting: pending clips get cut and a Replay
+  // Buffer we started is stopped. Give up after 20 s.
+  let quitting = false;
+  app.on('before-quit', (e) => {
+    globalShortcut.unregisterAll();
+    if (quitting || !sessions.sessionId) return;
+    e.preventDefault();
+    quitting = true;
+    const done = () => app.exit(0);
+    setTimeout(done, 20_000);
+    sessions.stopSession().catch((err) => log.warn(`Stopping session on quit: ${err}`)).finally(done);
+  });
 });
 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });

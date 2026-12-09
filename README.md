@@ -69,11 +69,30 @@ The tests need `ffmpeg` and `ffprobe` on PATH. They run against a fake OBS WebSo
 
 ## Build an installer
 
+On your Windows PC:
+
 ```
 npm run dist:win
 ```
 
-Makes an NSIS installer in `dist/`. To sign it, set `CSC_LINK` (path to your .pfx) and `CSC_KEY_PASSWORD` before building. Auto-update reads GitHub releases of this repo.
+Makes an NSIS installer in `dist/`. To sign it, set `CSC_LINK` (path to your .pfx) and `CSC_KEY_PASSWORD` before building; unsigned installers make Windows SmartScreen warn on first run. (It can't be built on Linux or Mac, because better-sqlite3 has to be built for Windows.)
+
+Or let GitHub build it: push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) and the Release workflow builds the installer on a Windows runner and attaches it to a GitHub release. It never runs unless you push a tag or start it from the Actions tab, and it uses your account's Actions minutes.
+
+**Auto-update:** the installed app checks this repo's GitHub releases on start. That works without any token only while the repo is public; while it's private the check fails quietly and the app keeps working.
+
+## What has been tested, and what to check on your PC
+
+Tested on a Linux build machine (92 tests): the trigger engine, chat parsing and the streamList/polling fallback with fake YouTube responses, the mic recorder with a stand-in whisper, the Claude request shape and responses with a stubbed API, and the full stream → trigger → Claude → clip path against a fake OBS server with real ffmpeg, including exact cut offsets.
+
+Not tested yet, because they need your PC or your accounts:
+
+- Real OBS 30+ (WebSocket auth, Replay Buffer saves, screenshots, audio meters).
+- Your mic through ffmpeg's dshow input and real whisper.cpp transcription speed.
+- YouTube sign-in and live chat during a real stream.
+- Real Claude API calls (no API key was used and nothing was spent).
+- The Electron window itself, the installer and auto-update.
+- Hotkey-to-MP4 time: about 10.5 s for a 1080p clip on a slow cloud CPU; the design target is under 10 s.
 
 ## Your keys
 

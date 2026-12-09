@@ -258,3 +258,30 @@ export async function trimFile(ffmpegPath: string, input: string, startS: number
   const r = await run(ffmpegPath, buildCutArgs(input, { ss: startS, t: endS - startS }, output), { timeoutMs: 180_000 });
   if (r.code !== 0) throw new Error(`ffmpeg failed: ${r.stderr.trim().slice(-400)}`);
 }
+
+/**
+ * Trims a clip to [startS, endS] seconds of itself. Writes new files next to
+ * the old ones (the review player may still have the old MP4 open on
+ * Windows), makes a new thumbnail, then removes the old files if it can.
+ */
+export async function trimClip(ffmpegPath: string, row: Pick<ClipRow, 'path' | 'thumb_path' | 'start_ts'>, startS: number, endS: number, stamp = Date.now()) {
+  if (!(endS - startS >= 1)) throw new Error('Choose an end at least 1 s after the start.');
+  const base = row.path.replace(/(\.t\d+)?\.mp4$/i, '');
+  const path = `${base}.t${stamp}.mp4`;
+  const thumb = `${base}.t${stamp}.jpg`;
+  try {
+    await trimFile(ffmpegPath, row.path, Math.max(0, startS), endS, path);
+    const r = await run(ffmpegPath, buildThumbArgs(path, 0, thumb), { timeoutMs: 60_000 });
+    const thumbOk = r.code === 0;
+    for (const old of [row.path, row.thumb_path]) if (old) { try { rmSync(old, { force: true }); } catch { /* still open; harmless */ } }
+    return {
+      path, thumb_path: thumbOk ? thumb : null,
+      start_ts: row.start_ts + Math.round(Math.max(0, startS) * 1000),
+      end_ts: row.start_ts + Math.round(endS * 1000),
+    };
+  } catch (e) {
+    rmSync(path, { force: true });
+    rmSync(thumb, { force: true });
+    throw e;
+  }
+}

@@ -23,8 +23,9 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
 publish:
-  # Auto-update reads releases from here.
+  # Auto-update reads GitHub releases of this repo. It needs no token only
+  # while the repo is public; with a private repo the update check just fails
+  # quietly and the app keeps working.
   provider: github
   owner: iutkarsh077
   repo: clipper
-  private: true

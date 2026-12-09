@@ -63,3 +63,29 @@ describe('ClipCutter offset maths', () => {
     expect(clipBaseName(d, 'Epic fail')).toBe('20261207-182014_epic-fail');
   });
 });
+
+describe('trimming a clip from the review page', () => {
+  it('cuts the chosen part to new files, makes a new thumbnail and removes the old files', async () => {
+    const { copyFileSync, existsSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { trimClip } = await import('../src/main/clips/ClipCutter');
+    const { replayFixture, tempDir, probeDuration, firstFrameLuma, secondForLuma } = await import('./helpers/fixtures');
+    const dir = tempDir();
+    const src = join(dir, '20261207-125000_big-play.mp4');
+    copyFileSync(replayFixture(90), src);
+    const r = await trimClip('ffmpeg', { path: src, thumb_path: null, start_ts: 1_000_000 }, 10, 25, 42);
+    expect(r.path).toBe(join(dir, '20261207-125000_big-play.t42.mp4'));
+    expect(probeDuration(r.path)).toBeGreaterThan(14.9);
+    expect(probeDuration(r.path)).toBeLessThan(15.2);
+    expect(secondForLuma(firstFrameLuma(r.path))).toBe(10);
+    expect(r.thumb_path && existsSync(r.thumb_path)).toBe(true);
+    expect(existsSync(src)).toBe(false);
+    expect(r).toMatchObject({ start_ts: 1_010_000, end_ts: 1_025_000 });
+    // A second trim replaces the .t42 suffix instead of stacking another.
+    const r2 = await trimClip('ffmpeg', r, 2, 8, 43);
+    expect(r2.path).toBe(join(dir, '20261207-125000_big-play.t43.mp4'));
+    // Re-encoding a 30 fps MP4 can shift the cut by one frame (33 ms), which can land on the end of second 11.
+    expect([11, 12]).toContain(secondForLuma(firstFrameLuma(r2.path)));
+    await expect(trimClip('ffmpeg', r2, 5, 5.5)).rejects.toThrow(/at least 1 s/);
+  }, 60_000);
+});

@@ -1,0 +1,31 @@
+# Builds the Windows installer and publishes it as a GitHub release, which
+# auto-update reads. Runs only when you push a version tag (git tag v0.2.0 &&
+# git push origin v0.2.0) or start it by hand from the Actions tab.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # Signing is optional: add CSC_LINK (base64 .pfx) and CSC_KEY_PASSWORD as
+      # repository secrets to sign the installer.
+      - run: npx electron-vite build && npx electron-builder --win nsis --x64 --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
