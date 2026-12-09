@@ -249,7 +249,7 @@ app.whenReady().then(async () => {
 
   // ---- window ----------------------------------------------------------------
   win = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 980, minHeight: 640, title: 'Clipper', backgroundColor: '#111318',
+    width: 1280, height: 820, minWidth: 980, minHeight: 640, title: 'Clipper', backgroundColor: '#f7f4ef',
     webPreferences: { preload: join(__dirname, '../preload/index.js'), contextIsolation: true, sandbox: false, nodeIntegration: false },
   });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) void shell.openExternal(url); return { action: 'deny' }; });

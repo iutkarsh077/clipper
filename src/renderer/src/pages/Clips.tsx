@@ -36,20 +36,25 @@ export function ClipsPage() {
   };
 
   return (
-    <div className="grid2" style={{ gridTemplateColumns: '1fr 1.2fr', alignItems: 'start' }}>
+    <div className="clips-layout">
       <div>
-        <div className="row" style={{ marginBottom: 12 }}>
+        <div className="filters">
           <select value={sessionId} onChange={(e) => { setSessionId(e.target.value); void reload(e.target.value); }}>
             <option value="">All streams</option>
             {sessions.map((s) => <option key={s.id} value={s.id}>{fmtDate(s.started_at)}{s.model !== 'manual' ? ` · ${fmtUsd(s.cost_usd)}` : ' · manual clips'}</option>)}
           </select>
-          {keep && keep.auto > 0 && <span className="muted" title="Auto clips you kept, out of the ones you kept or deleted">Kept {keep.kept} of {keep.auto} auto clips ({Math.round(keep.rate * 100)}%)</span>}
+          {keep && keep.auto > 0 && (
+            <span className="keep" title="Auto clips you kept, out of the ones you kept or deleted">
+              <span className="bar"><i style={{ width: `${Math.round(keep.rate * 100)}%` }} /></span>
+              Kept {keep.kept} of {keep.auto} auto clips ({Math.round(keep.rate * 100)}%)
+            </span>
+          )}
         </div>
-        {!clips.length && <p className="muted">No clips here yet.</p>}
+        {!clips.length && <div className="empty">No clips here yet.</div>}
         <div className="clips">
           {clips.map((c) => (
             <div key={c.id} className={`clip ${sel?.id === c.id ? 'sel' : ''}`} onClick={() => setSelId(c.id)}>
-              {c.thumb_path ? <img src={fileUrl(c.thumb_path, version)} alt="" /> : <div style={{ aspectRatio: '16/9', background: '#000' }} />}
+              {c.thumb_path ? <img src={fileUrl(c.thumb_path, version)} alt="" /> : <div className="noimg" />}
               <div className="meta">
                 <div className="title">{c.title}</div>
                 <div className="muted">
@@ -104,49 +109,57 @@ function ClipDetail({ clip, version, onPatch, onTrimmed }: {
   };
 
   return (
-    <div className="card">
-      {clip.short_status && clip.short_status !== 'off' && (
-        <div className="row" style={{ marginBottom: 8 }}>
-          <button className={view === 'short' ? 'primary' : ''} onClick={() => setView('short')} disabled={clip.short_status !== 'ready'}>Short (9:16)</button>
-          <button className={view === 'original' ? 'primary' : ''} onClick={() => setView('original')}>Original (16:9)</button>
-          {clip.short_status === 'making' && <span className="muted">Making the Short…</span>}
-          {clip.short_status === 'failed' && <span style={{ color: 'var(--bad)' }}>Could not make the Short: {clip.short_note}</span>}
+    <div className="card detail">
+      <div className="card-head">
+        <div style={{ minWidth: 0 }}>
+          <h2 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>{clip.title}</h2>
+          <div className="muted" style={{ fontSize: 13 }}>{clip.category ?? ''}{clip.score != null ? `${clip.category ? ' · ' : ''}Claude score ${clip.score}` : 'Manual clip'}</div>
         </div>
-      )}
-      {showShort
-        ? <video key="short" src={fileUrl(clip.short_path!, version)} controls autoPlay={false} style={{ display: 'block', margin: '0 auto', height: '62vh', width: 'auto', maxWidth: '100%' }} />
-        : <video key="original" ref={video} src={fileUrl(clip.path, version)} controls autoPlay={false} />}
-      {showShort && clip.short_note && <p className="muted" style={{ marginTop: 6 }}>Layout: {clip.short_note}</p>}
-      <label>Title</label>
+        {clip.short_status && clip.short_status !== 'off' && (
+          <div className="seg">
+            <button className={view === 'short' ? 'on' : ''} onClick={() => setView('short')} disabled={clip.short_status !== 'ready'}>Short 9:16</button>
+            <button className={view === 'original' ? 'on' : ''} onClick={() => setView('original')}>Original 16:9</button>
+          </div>
+        )}
+      </div>
+      {clip.short_status === 'making' && <div className="note plain" style={{ margin: '0 0 12px' }}>Making the Short…</div>}
+      {clip.short_status === 'failed' && <div className="note bad" style={{ margin: '0 0 12px' }}>Could not make the Short: {clip.short_note}</div>}
+      <div className="player">
+        {showShort
+          ? <video key="short" src={fileUrl(clip.short_path!, version)} controls autoPlay={false} style={{ display: 'block', margin: '0 auto', height: '58vh', width: 'auto', maxWidth: '100%', borderRadius: 0 }} />
+          : <video key="original" ref={video} src={fileUrl(clip.path, version)} controls autoPlay={false} />}
+      </div>
+      {showShort && clip.short_note && <p className="muted" style={{ marginTop: 8, fontSize: 12.5 }}>Layout: {clip.short_note}</p>}
+      <span className="field-title">Title</span>
       <div className="row">
         <input value={title} onChange={(e) => setTitle(e.target.value)} style={{ flex: 1, width: 'auto' }} />
         <button onClick={() => onPatch(clip.id, { title })} disabled={title === clip.title}>Rename</button>
         <button onClick={() => copy('title', title)}>{copied === 'title' ? 'Copied' : 'Copy'}</button>
       </div>
-      <label>Description</label>
+      <span className="field-title">Description</span>
       <textarea value={desc} onChange={(e) => setDesc(e.target.value)} rows={4} style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical' }}
         placeholder={clip.short_status === 'making' ? 'Claude is writing the description…' : 'No description yet. Add a Claude API key on the Setup page to get one.'} />
-      <div className="row">
+      <div className="row" style={{ marginTop: 8 }}>
         <button onClick={() => onPatch(clip.id, { description: desc })} disabled={desc === (clip.description ?? '')}>Save description</button>
         <button onClick={() => copy('desc', desc)} disabled={!desc}>{copied === 'desc' ? 'Copied' : 'Copy description'}</button>
       </div>
       {!showShort && <>
-      <label>Trim ({len.toFixed(1)} s)</label>
+      <span className="field-title">Trim <span className="muted">({len.toFixed(1)} s long)</span></span>
       <div className="row">
         <button onClick={() => setIn(video.current?.currentTime ?? 0)}>Set start{inS != null ? ` (${inS.toFixed(1)} s)` : ''}</button>
         <button onClick={() => setOut(video.current?.currentTime ?? len)}>Set end{outS != null ? ` (${outS.toFixed(1)} s)` : ''}</button>
         <button className="primary" disabled={busy || (inS == null && outS == null)} onClick={trim}>{busy ? 'Trimming…' : 'Trim'}</button>
       </div>
       </>}
-      {err && <p style={{ color: 'var(--bad)' }}>{err}</p>}
-      <div className="row" style={{ marginTop: 14 }}>
+      {err && <div className="note bad">{err}</div>}
+      <div className="toolbar">
         <button onClick={() => onPatch(clip.id, { status: 'kept' })} disabled={clip.status === 'kept'}>Keep</button>
         <button onClick={() => onPatch(clip.id, { feedback: clip.feedback === 1 ? null : 1 })}>{clip.feedback === 1 ? '👍 (undo)' : '👍'}</button>
         <button onClick={() => onPatch(clip.id, { feedback: clip.feedback === -1 ? null : -1 })}>{clip.feedback === -1 ? '👎 (undo)' : '👎'}</button>
         <button onClick={() => api.revealClip(clip.id)}>Show in folder</button>
+        <span className="spacer" />
         <button className="danger" onClick={() => { if (confirm('Delete this clip file?')) void onPatch(clip.id, { status: 'deleted' }); }}>Delete</button>
       </div>
-      <p className="muted">{clip.category ?? ''}{clip.score != null ? ` · Claude score ${clip.score}` : ' · manual clip'}</p>
     </div>
   );
 }
