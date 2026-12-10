@@ -69,8 +69,8 @@ export function App() {
           {live.sub && <div className="sub" title={live.sub}>{live.sub}</div>}
         </div>
       </nav>
-      <main className="main">
-        <div className="page" key={page}>
+      <main className="main" key={page}>
+        <div className="page">
           <header className="page-head">
             <div>
               <h1>{cur.title}</h1>
