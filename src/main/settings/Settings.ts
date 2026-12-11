@@ -26,7 +26,6 @@ export function defaultSettings(home: string, tempDir: string): AppSettings {
     autoClip: true,
     googleClientId: '',
     recordSignals: true,
-    mongoUrl: 'mongodb://127.0.0.1:27017/clipper',
     sourceMode: 'link',
     youtubeLink: '',
     ytDlpPath: 'yt-dlp',
@@ -43,6 +42,8 @@ export class SettingsStore {
     try { saved = JSON.parse(readFileSync(file, 'utf8')); } catch { /* first run */ }
     // Settings saved before the link-only Setup page may say OBS, which the page can no longer change.
     if (saved && !saved.setupVersion) { delete saved.sourceMode; saved.setupVersion = defaults.setupVersion; }
+    // Clipper used to keep the clip list in MongoDB; that setting is gone.
+    if (saved) delete (saved as Record<string, unknown>).mongoUrl;
     this.value = { ...defaults, ...saved };
   }
   get(): AppSettings { return this.value; }

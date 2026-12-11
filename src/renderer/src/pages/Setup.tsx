@@ -18,14 +18,11 @@ export function SetupPage({ status }: { status: StatusSnapshot | null }) {
   const [apiKey, setApiKey] = useState('');
   const [keyMsg, setKeyMsg] = useState<string | null>(null);
   const [linkMsg, setLinkMsg] = useState<string | null>(null);
-  const [dbUrl, setDbUrl] = useState('');
-  const [dbInfo, setDbInfo] = useState<{ saved: boolean; shown: string } | null>(null);
-  const [dbMsg, setDbMsg] = useState<string | null>(null);
   const [tools, setTools] = useState<Tools | null>(null);
   const [saved, setSaved] = useState(false);
 
   const refreshTools = () => void api.checkTools().then(setTools);
-  useEffect(() => { void api.getSettings().then(setS); void api.databaseInfo().then(setDbInfo); refreshTools(); }, []);
+  useEffect(() => { void api.getSettings().then(setS); refreshTools(); }, []);
 
   if (!s) return <p className="muted">Loading…</p>;
   const set = <K extends keyof AppSettings>(k: K, v: AppSettings[K]) => { setS({ ...s, [k]: v }); setSaved(false); };
@@ -63,25 +60,7 @@ export function SetupPage({ status }: { status: StatusSnapshot | null }) {
       </div>
 
       <div className="card">
-        <h2>3. Database</h2>
-        <p className="muted">MongoDB keeps the clip list and your reviews; the clip videos stay in your clips folder. For MongoDB Atlas, paste the connection string from Connect &gt; Drivers. It's saved encrypted.</p>
-        <Field label="MongoDB connection string" hint={dbInfo ? `In use: ${dbInfo.shown}` : undefined}>
-          <div className="row">
-            <input type="password" value={dbUrl} onChange={(e) => setDbUrl(e.target.value)} style={{ flex: 1, width: 'auto' }} placeholder={dbInfo?.saved ? 'Saved. Paste a new one to replace it.' : 'mongodb+srv://user:password@cluster0.xxxxx.mongodb.net/clipper'} />
-            <button className="primary" disabled={!dbUrl} onClick={async () => {
-              setDbMsg('Connecting…');
-              const r = await api.saveDatabase(dbUrl);
-              setDbMsg(r.ok ? r.error ?? 'Connected and saved.' : `Could not connect: ${r.error}`);
-              if (r.ok) { setDbUrl(''); void api.databaseInfo().then(setDbInfo); }
-            }}>Connect and save</button>
-          </div>
-        </Field>
-        {dbMsg && <p className="muted">{dbMsg}</p>}
-        {status?.database === 'memory' && !dbMsg && <p style={{ color: 'var(--warn)' }}>Not connected to MongoDB, so the clip list resets when Clipper closes.</p>}
-      </div>
-
-      <div className="card">
-        <h2>4. Clips</h2>
+        <h2>3. Clips</h2>
         <div className="grid2">
           <Field label="Clips folder"><input value={s.clipsDir} onChange={txt('clipsDir')} /></Field>
           <Field label="Hotkey to clip the last minute" hint="e.g. CommandOrControl+Shift+C or F9"><input value={s.hotkey} onChange={txt('hotkey')} /></Field>

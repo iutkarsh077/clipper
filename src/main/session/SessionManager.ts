@@ -511,8 +511,8 @@ export class SessionManager extends EventEmitter {
   private dbWarned = false;
   private async save(p: Promise<unknown>) {
     try { await p; } catch (e) {
-      log.error(`Database write failed: ${e}`);
-      if (!this.dbWarned) { this.dbWarned = true; this.banner('warn', `Could not save to the database (${(e as Error).message}). Clips are still saved as files in your clips folder.`); }
+      log.error(`Saving the clip list failed: ${e}`);
+      if (!this.dbWarned) { this.dbWarned = true; this.banner('warn', `Could not save the clip list (${(e as Error).message}). Clips are still saved as files in your clips folder.`); }
     }
   }
 
@@ -522,8 +522,6 @@ export class SessionManager extends EventEmitter {
     this.pushStatus();
   }
 
-  /** Switch to another database (e.g. after a new MongoDB connection string is saved). */
-  setStore(store: Store) { this.d.db = store; }
 
   resumeJudge() { this.judgePaused = null; this.pushStatus(); }
 
@@ -558,7 +556,7 @@ export class SessionManager extends EventEmitter {
     this.emit('banner', { level, text });
   }
 
-  snapshot(extra: { hasApiKey: boolean; hasGoogleToken: boolean; database?: 'mongo' | 'memory'; databaseDetail?: string }): StatusSnapshot {
+  snapshot(extra: { hasApiKey: boolean; hasGoogleToken: boolean; databaseDetail?: string }): StatusSnapshot {
     const s = this.d.settings();
     const judgeOn = s.autoClip && extra.hasApiKey;
     return {
@@ -581,7 +579,6 @@ export class SessionManager extends EventEmitter {
       link: this.d.link && this.mode() === 'link'
         ? { state: this.d.link.state, detail: this.d.link.detail, title: this.d.link.isCapturing ? this.d.link.title : undefined }
         : undefined,
-      database: extra.database ?? 'memory',
       databaseDetail: extra.databaseDetail,
       captureOn: this.captureOn,
       sessionClips: { ...this.clipCount },

@@ -6,7 +6,7 @@ directories:
 files:
   - out/**
   - package.json
-# No native modules (the MongoDB driver is plain JavaScript), so nothing to rebuild.
+# No native modules, so nothing to rebuild.
 npmRebuild: false
 asarUnpack:
   - "**/*.node"

@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-export type SecretName = 'anthropicApiKey' | 'googleRefreshToken' | 'googleClientSecret' | 'obsPassword' | 'mongoUrl';
+export type SecretName = 'anthropicApiKey' | 'googleRefreshToken' | 'googleClientSecret' | 'obsPassword';
 
 /** The bit of Electron's safeStorage this needs (Windows: DPAPI). */
 export interface Cipher {

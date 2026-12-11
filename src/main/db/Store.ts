@@ -1,8 +1,12 @@
+import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import type { ClipRow, SessionRow } from '@shared/types';
 
-// Data model from design §6 (sessions, candidates, clips), kept in MongoDB.
-// Clip videos and thumbnails stay as files on the user's PC; the database
-// holds only their paths and review state.
+// Data model from design §6 (sessions, candidates, clips), kept in one JSON
+// file in Clipper's app-data folder on the user's PC (clipper-data.json). Clip videos and
+// thumbnails stay as files in the clips folder; this file holds only their
+// paths, titles and review state.
 
 export interface CandidateRecord {
   id: string;
@@ -19,7 +23,7 @@ export interface CandidateRecord {
 
 export type ClipPatch = Partial<Pick<ClipRow, 'title' | 'status' | 'feedback' | 'path' | 'thumb_path' | 'start_ts' | 'end_ts' | 'description' | 'short_path' | 'short_status' | 'short_note' | 'short_style'>>;
 
-/** The subset of a MongoDB collection this app uses (lets tests run without a server). */
+/** The few collection operations this app uses (Mongo-style filters, kept in memory). */
 export interface CollectionLike<T extends { _id: string }> {
   insertOne(doc: T): Promise<unknown>;
   updateOne(filter: { _id: string }, update: { $set?: Partial<T>; $inc?: Partial<Record<keyof T, number>> }): Promise<unknown>;
@@ -51,8 +55,8 @@ export class Store {
     private sessions: CollectionLike<SessionDoc>,
     private candidates: CollectionLike<CandidateDoc>,
     private clips: CollectionLike<ClipDoc>,
-    /** 'mongo' when backed by a MongoDB server, 'memory' when nothing is saved after the app closes. */
-    readonly kind: 'mongo' | 'memory',
+    /** 'file' when saved to clipper-data.json, 'memory' when nothing is saved after the app closes (tests). */
+    readonly kind: 'file' | 'memory',
     private onClose: () => Promise<void> = async () => undefined,
   ) {}
 
@@ -109,7 +113,7 @@ export class Store {
   }
 }
 
-// --- in-memory backend (tests, and the fallback when MongoDB can't be reached)
+// --- in-memory collections (tests), and the same saved to a file (the app)
 
 function matches(doc: Record<string, unknown>, filter: Filter): boolean {
   for (const [k, cond] of Object.entries(filter)) {
@@ -122,7 +126,11 @@ function matches(doc: Record<string, unknown>, filter: Filter): boolean {
 }
 
 export class MemoryCollection<T extends { _id: string }> implements CollectionLike<T> {
-  private docs = new Map<string, T>();
+  protected docs = new Map<string, T>();
+  /** Every document, for saving. */
+  all(): T[] { return [...this.docs.values()]; }
+  /** Fills an empty collection from saved documents. */
+  load(docs: T[]) { for (const d of docs) if (d && typeof d._id === 'string') this.docs.set(d._id, d); }
   async insertOne(doc: T) {
     if (this.docs.has(doc._id)) throw new Error(`duplicate key ${doc._id}`);
     this.docs.set(doc._id, structuredClone(doc));
@@ -154,29 +162,101 @@ export function memoryStore(): Store {
   return new Store(new MemoryCollection(), new MemoryCollection(), new MemoryCollection(), 'memory');
 }
 
-/** Hides a password in a connection string before it is shown or logged. */
-export function redactMongoUrl(url: string): string {
-  return url.replace(/\/\/([^:/@]+):([^@]*)@/, '//$1:***@');
+/** A collection that asks its file to be saved after every change. */
+class FileCollection<T extends { _id: string }> extends MemoryCollection<T> {
+  constructor(private db: FileDb) { super(); }
+  override insertOne(doc: T) {
+    return this.db.track((async () => { await super.insertOne(doc); await this.db.saveSoon(); })());
+  }
+  override updateOne(filter: { _id: string }, update: { $set?: Partial<T>; $inc?: Partial<Record<keyof T, number>> }) {
+    return this.db.track((async () => {
+      if (!this.docs.has(filter._id)) return;
+      await super.updateOne(filter, update);
+      await this.db.saveSoon();
+    })());
+  }
 }
 
+interface SavedFile { version: 1; sessions: SessionDoc[]; candidates: CandidateDoc[]; clips: ClipDoc[] }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 /**
- * Connects to MongoDB (default mongodb://127.0.0.1:27017/clipper). The
- * database name comes from the URL path, or "clipper" when it has none.
+ * Keeps sessions, candidates and clips in one JSON file. Each change is saved
+ * by writing a temp file next to it and renaming it over the old one, so a
+ * crash or power cut mid-save leaves the previous version whole. Changes that
+ * arrive while a save is running are saved together right after it.
  */
-export async function connectMongo(url: string, timeoutMs = 4000): Promise<Store> {
-  const { MongoClient } = await import('mongodb');
-  const client = new MongoClient(url, { serverSelectionTimeoutMS: timeoutMs, connectTimeoutMS: timeoutMs, appName: 'Clipper' });
-  await client.connect();
-  const db = client.db(); // uses the URL's database, or "test" if none
-  const dbName = db.databaseName === 'test' && !/\/test(\?|$)/.test(url) ? 'clipper' : db.databaseName;
-  const d = client.db(dbName);
-  const store = new Store(
-    d.collection('sessions') as unknown as CollectionLike<SessionDoc>,
-    d.collection('candidates') as unknown as CollectionLike<CandidateDoc>,
-    d.collection('clips') as unknown as CollectionLike<ClipDoc>,
-    'mongo',
-    () => client.close(),
-  );
-  await store.init();
-  return store;
+export class FileDb {
+  readonly sessions: FileCollection<SessionDoc>;
+  readonly candidates: FileCollection<CandidateDoc>;
+  readonly clips: FileCollection<ClipDoc>;
+  /** Set when the file couldn't be read at start; shown to the user. */
+  readonly problem?: string;
+  private next: Promise<void> | null = null;
+  private last: Promise<void> = Promise.resolve();
+  private inFlight = new Set<Promise<unknown>>();
+
+  constructor(readonly file: string, private renameRetries = 5) {
+    this.sessions = new FileCollection(this);
+    this.candidates = new FileCollection(this);
+    this.clips = new FileCollection(this);
+    if (!existsSync(file)) return;
+    try {
+      const data = JSON.parse(readFileSync(file, 'utf8')) as Partial<SavedFile>;
+      if (!data || typeof data !== 'object') throw new Error('not a Clipper data file');
+      this.sessions.load(Array.isArray(data.sessions) ? data.sessions : []);
+      this.candidates.load(Array.isArray(data.candidates) ? data.candidates : []);
+      this.clips.load(Array.isArray(data.clips) ? data.clips : []);
+    } catch (e) {
+      // Keep the unreadable file for the user instead of writing over it.
+      const kept = file.replace(/\.json$/, '') + `.unreadable-${Date.now()}.json`;
+      try { mkdirSync(dirname(file), { recursive: true }); renameSync(file, kept); } catch { /* left in place */ }
+      this.problem = `The saved clip list couldn't be read (${(e as Error).message}), so it starts empty. Your clip videos are still in your clips folder, and the old list file was kept as ${kept}.`;
+    }
+  }
+
+  /** Saves soon; resolves once a save that includes every change so far has finished. */
+  saveSoon(): Promise<void> {
+    if (!this.next) {
+      const run = this.last.then(() => { this.next = null; return this.writeNow(); });
+      this.next = run;
+      this.last = run.catch(() => undefined);
+    }
+    return this.next;
+  }
+
+  /** Remembers a change until it is saved, so flush() can wait for it. */
+  track<R>(p: Promise<R>): Promise<R> {
+    this.inFlight.add(p);
+    const forget = () => { this.inFlight.delete(p); };
+    p.then(forget, forget);
+    return p;
+  }
+
+  /** Waits until every change made so far is saved (call before the app quits). */
+  async flush(): Promise<void> {
+    while (this.inFlight.size) await Promise.allSettled([...this.inFlight]);
+    await this.last;
+  }
+
+  private async writeNow() {
+    const data: SavedFile = { version: 1, sessions: this.sessions.all(), candidates: this.candidates.all(), clips: this.clips.all() };
+    const tmp = `${this.file}.tmp`;
+    await mkdir(dirname(this.file), { recursive: true });
+    await writeFile(tmp, JSON.stringify(data));
+    // Windows can briefly lock a file that antivirus or a backup tool is reading.
+    for (let i = 0; ; i++) {
+      try { await rename(tmp, this.file); return; } catch (e) {
+        if (i >= this.renameRetries) throw e;
+        await sleep(50 * (i + 1));
+      }
+    }
+  }
+}
+
+/** The app's store: everything in one file on this PC. */
+export function fileStore(file: string): { store: Store; problem?: string } {
+  const f = new FileDb(file);
+  return { store: new Store(f.sessions, f.candidates, f.clips, 'file', () => f.flush()), problem: f.problem };
 }

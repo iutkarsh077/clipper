@@ -36,7 +36,6 @@ export interface AppSettings {
   autoClip: boolean;              // run HighlightJudge + auto-cut
   googleClientId: string;         // OAuth desktop client from the user's own Google Cloud project
   recordSignals: boolean;         // write signals to a JSONL file for the replay harness
-  mongoUrl: string;               // MongoDB connection string (default mongodb://127.0.0.1:27017/clipper)
   sourceMode: 'obs' | 'link';     // follow OBS, or record a YouTube link on this PC
   youtubeLink: string;            // link mode: channel (https://www.youtube.com/@name) or live video link
   ytDlpPath: string;              // "yt-dlp" if on PATH
@@ -151,11 +150,11 @@ export interface StatusSnapshot {
   hasGoogleToken: boolean;
   source: 'obs' | 'link';
   link?: { state: 'off' | 'checking' | 'waiting' | 'recording' | 'reconnecting' | 'error'; detail?: string; title?: string };
-  database: 'mongo' | 'memory';  // 'memory' = MongoDB not reachable, list resets on close
   /** Link mode: false after Stop was pressed, until Start. */
   captureOn: boolean;
   /** Clips cut during the current stream (reset when a new stream starts). */
   sessionClips: { auto: number; manual: number };
+  /** Set when the saved clip list couldn't be read at start. */
   databaseDetail?: string;
 }
 
@@ -200,11 +199,7 @@ export interface ClipperApi {
   trimClip(id: string, startS: number, endS: number): Promise<{ ok: boolean; error?: string; clip?: ClipRow }>;
   revealClip(id: string): Promise<void>;
   models(): Promise<ModelInfo[]>;
-  testDatabase(url: string): Promise<{ ok: boolean; error?: string }>;
   checkLink(link: string): Promise<{ live: boolean; title?: string; reason?: string }>;
-  /** Tests a MongoDB connection string, then saves it encrypted and switches to it. */
-  saveDatabase(url: string): Promise<{ ok: boolean; error?: string }>;
-  databaseInfo(): Promise<{ saved: boolean; shown: string }>;
   checkTools(): Promise<{ ffmpegPath: boolean; ffprobePath: boolean; ytDlpPath: boolean; whisperPath: boolean; whisperModelPath: boolean }>;
   /** Link mode: Stop ends the recording and stops checking the link; Start checks it again. */
   setCapture(on: boolean): Promise<void>;

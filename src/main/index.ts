@@ -23,7 +23,7 @@ import { SessionManager } from './session/SessionManager';
 import { LinkSource, type LinkSourceOptions } from './link/LinkSource';
 import { checkLive } from './link/resolve';
 import { defaultDetectEnv, detectTools, toolReport } from './settings/detectTools';
-import { connectMongo, memoryStore, redactMongoUrl, type Store } from './db/Store';
+import { fileStore } from './db/Store';
 import { SettingsStore, defaultSettings } from './settings/Settings';
 import { Secrets } from './settings/Secrets';
 
@@ -44,20 +44,10 @@ app.whenReady().then(async () => {
   const found = detectTools(settings.get(), toolEnv());
   if (Object.keys(found).length) { settings.update(found); log.info(`Found tools: ${Object.values(found).join(', ')}`); }
   const s0 = settings.get();
-  // A connection string with a password (MongoDB Atlas) is kept encrypted with the other keys.
-  const mongoUrl = () => secrets.get('mongoUrl') ?? settings.get().mongoUrl;
-  // Clip files live in the clips folder on this PC; MongoDB keeps the list,
-  // titles and review state. If MongoDB isn't running, keep going in memory.
-  let db: Store;
-  let dbProblem: string | undefined;
-  try {
-    db = await connectMongo(mongoUrl());
-    log.info(`Connected to MongoDB at ${redactMongoUrl(mongoUrl())}`);
-  } catch (e) {
-    dbProblem = `Could not reach MongoDB at ${redactMongoUrl(mongoUrl())} (${(e as Error).message}). Clips are still saved to your clips folder, but this list resets when Clipper closes. Check the connection string on the Setup page.`;
-    log.error(dbProblem);
-    db = memoryStore();
-  }
+  // Clip files live in the clips folder on this PC; the clip list, titles and
+  // review state are kept in one file next to the settings. Nothing to install.
+  const { store: db, problem: dbProblem } = fileStore(join(userData, 'clipper-data.json'));
+  if (dbProblem) log.error(dbProblem);
 
   const obs = new ObsClient({ host: s0.obsHost, port: s0.obsPort, password: secrets.get('obsPassword') ?? undefined });
   const store = new SignalStore(clock);
@@ -101,7 +91,7 @@ app.whenReady().then(async () => {
   const sessions = new SessionManager({ obs, clock, store, trigger, frames, levels, mic, cutter, db, settings: () => settings.get(), chat: getChat, judge: getJudge, link });
 
   const send = (channel: string, payload: unknown) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); };
-  const snapshot = () => sessions.snapshot({ hasApiKey: secrets.has('anthropicApiKey'), hasGoogleToken: secrets.has('googleRefreshToken'), database: db.kind, databaseDetail: dbProblem });
+  const snapshot = () => sessions.snapshot({ hasApiKey: secrets.has('anthropicApiKey'), hasGoogleToken: secrets.has('googleRefreshToken'), databaseDetail: dbProblem });
   sessions.on('status-changed', () => send('status', snapshot()));
   sessions.on('banner', (b) => send('banner', b));
   sessions.on('moments', (m) => send('moments', m));
@@ -221,31 +211,7 @@ app.whenReady().then(async () => {
     const r = await checkLive(settings.get().ytDlpPath, String(input));
     return r.live ? { live: true, title: r.title } : { live: false, reason: r.reason };
   });
-  ipcMain.handle('db:info', () => ({ saved: secrets.has('mongoUrl'), shown: redactMongoUrl(mongoUrl()) }));
-  ipcMain.handle('db:save', async (_e, url: string) => {
-    const u = String(url).trim();
-    if (!/^mongodb(\+srv)?:\/\//.test(u)) return { ok: false, error: 'A connection string starts with mongodb:// or mongodb+srv://' };
-    let next: Store;
-    try { next = await connectMongo(u, 6000); } catch (e) { return { ok: false, error: (e as Error).message }; }
-    secrets.set('mongoUrl', u);
-    if (sessions.sessionId) { await next.close(); return { ok: true, error: 'Saved. It will be used from the next stream (or restart Clipper).' }; }
-    const old = db;
-    db = next;
-    sessions.setStore(next);
-    dbProblem = undefined;
-    void old.close().catch(() => undefined);
-    log.info(`Switched to MongoDB at ${redactMongoUrl(u)}`);
-    send('status', snapshot());
-    return { ok: true };
-  });
   ipcMain.handle('tools:check', () => toolReport(settings.get(), toolEnv()));
-  ipcMain.handle('db:test', async (_e, url: string) => {
-    try {
-      const t = await connectMongo(String(url), 4000);
-      await t.close();
-      return { ok: true };
-    } catch (e) { return { ok: false, error: (e as Error).message }; }
-  });
 
   // ---- window ----------------------------------------------------------------
   win = new BrowserWindow({
@@ -264,16 +230,18 @@ app.whenReady().then(async () => {
   if (app.isPackaged) autoUpdater.checkForUpdatesAndNotify().catch((e) => log.warn(`Update check failed: ${e}`));
 
   // Finish a live session before quitting: pending clips get cut and a Replay
-  // Buffer we started is stopped. Give up after 20 s.
+  // Buffer we started is stopped. Then let the last save of the clip list
+  // finish. Give up after 20 s.
   let quitting = false;
   app.on('before-quit', (e) => {
     globalShortcut.unregisterAll();
-    if (quitting || !sessions.sessionId) return;
+    if (quitting) return;
     e.preventDefault();
     quitting = true;
     const done = () => app.exit(0);
     setTimeout(done, 20_000);
-    sessions.stopSession().catch((err) => log.warn(`Stopping session on quit: ${err}`)).finally(done);
+    const stop = sessions.sessionId ? sessions.stopSession().catch((err) => log.warn(`Stopping session on quit: ${err}`)) : Promise.resolve();
+    void stop.then(() => db.close()).catch((err) => log.warn(`Saving the clip list on quit: ${err}`)).finally(done);
   });
 });
 
