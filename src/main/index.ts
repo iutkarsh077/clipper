@@ -1,9 +1,8 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, net, protocol, safeStorage, shell, Notification } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, protocol, safeStorage, shell, Notification } from 'electron';
 import { autoUpdater } from 'electron-updater';
-import { join, resolve, sep } from 'node:path';
+import { join } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
-import { pathToFileURL } from 'node:url';
-import { existsSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import type { AppSettings, ClipRow } from '@shared/types';
 import { MODELS } from '@shared/models';
 import { systemClock } from './core/clock';
@@ -19,6 +18,7 @@ import { SignalStore } from './signals/SignalStore';
 import { TriggerEngine } from './signals/TriggerEngine';
 import { HighlightJudge } from './ai/HighlightJudge';
 import { ClipCutter, trimClip } from './clips/ClipCutter';
+import { serveClipFile } from './clips/serveFile';
 import { SessionManager } from './session/SessionManager';
 import { LinkSource, type LinkSourceOptions } from './link/LinkSource';
 import { checkLive } from './link/resolve';
@@ -104,13 +104,7 @@ app.whenReady().then(async () => {
   setInterval(() => send('status', snapshot()), 2000);
 
   // Serve clip files to the renderer's <video> and <img>, only from the clips folder.
-  protocol.handle('clip', (req) => {
-    const p = decodeURIComponent(new URL(req.url).searchParams.get('p') ?? '');
-    const root = resolve(settings.get().clipsDir) + sep;
-    const full = resolve(p);
-    if (!full.startsWith(root) || !existsSync(full)) return new Response('Not found', { status: 404 });
-    return net.fetch(pathToFileURL(full).toString(), { headers: req.headers });
-  });
+  protocol.handle('clip', (req) => serveClipFile(req, settings.get().clipsDir));
 
   const applySettings = (s: AppSettings) => {
     obs.configure({ host: s.obsHost, port: s.obsPort });

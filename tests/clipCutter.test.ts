@@ -70,7 +70,7 @@ describe('ClipCutter offset maths', () => {
 
   it('builds a frame-exact re-encode command', () => {
     const args = buildCutArgs('in.mkv', { ss: 225, t: 28.5 }, 'out.mp4');
-    expect(args.join(' ')).toContain('-ss 225.000 -i in.mkv -t 28.500 -c:v libx264 -preset veryfast -crf 20 -c:a aac -b:a 160k -movflags +faststart out.mp4');
+    expect(args.join(' ')).toContain('-ss 225.000 -i in.mkv -t 28.500 -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -c:a aac -b:a 160k -movflags +faststart out.mp4');
     expect(buildThumbArgs('in.mkv', 225, 't.jpg').join(' ')).toContain('-ss 226.000 -i in.mkv -frames:v 1');
   });
 

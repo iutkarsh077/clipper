@@ -75,7 +75,7 @@ export function buildCutArgs(input: string, plan: Pick<CutPlan, 'ss' | 't'>, out
   return [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-ss', plan.ss.toFixed(3), '-i', input, '-t', plan.t.toFixed(3),
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', // 4:2:0 so every player can show it
     '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart',
     output,
   ];
